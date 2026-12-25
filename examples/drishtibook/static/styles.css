@@ -169,6 +169,8 @@ textarea, select, input[type="text"], input[type="password"], input[type="search
 textarea { line-height: 1.6; resize: vertical; }
 
 .mini-search { width: 240px !important; padding: 5px 10px !important; font-size: 0.82em !important; }
+.voice-pick-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.voice-pick-row select { flex: 1; min-width: 0; }
 
 .controls-grid {
   display: grid;

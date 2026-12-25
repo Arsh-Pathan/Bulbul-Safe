@@ -41,8 +41,8 @@
         <div class="panel-head">
           <h2 id="inputHeading">1. Textbook / Book Chapter</h2>
           <label class="file-btn">
-            Load .txt / .md
-            <input id="fileUpload" type="file" accept=".txt,.md,text/plain,text/markdown" hidden />
+            Load .txt / .md / .html
+            <input id="fileUpload" type="file" accept=".txt,.md,.html,.htm,text/plain,text/markdown,text/html" hidden />
           </label>
         </div>
 
@@ -71,7 +71,11 @@
               <label for="voiceSelect" style="margin:0;">Reader Voice (<span id="voiceCount">224</span> verified Pro voices)</label>
               <input id="voiceSearch" type="search" class="mini-search" placeholder="Filter 224 voices (e.g. edtech, gu, audiobook)..." aria-label="Filter voices" />
             </div>
-            <select id="voiceSelect" style="margin-top:6px;"></select>
+            <div class="voice-pick-row">
+              <select id="voiceSelect"></select>
+              <button id="previewVoiceBtn" class="btn btn-secondary" type="button" aria-label="Preview selected reader voice">🔊 Preview</button>
+            </div>
+            <audio id="previewAudio" style="display:none;" aria-label="Voice preview player"></audio>
           </div>
 
           <div class="field">
@@ -106,7 +110,10 @@
       <section class="panel" aria-labelledby="playerHeading">
         <div class="panel-head">
           <h2 id="playerHeading">2. Accessible Reader &amp; Study Companion</h2>
-          <a id="downloadMaster" class="btn btn-secondary" style="display:none;" download="drishtibook-chapter.wav">Download Offline WAV</a>
+          <div class="row" style="margin:0;">
+            <button id="exportPackBtn" class="btn btn-secondary" type="button" style="display:none;">📦 Export Offline Pack (.html)</button>
+            <a id="downloadMaster" class="btn btn-secondary" style="display:none;" download="drishtibook-chapter.wav">Download WAV</a>
+          </div>
         </div>
 
         <div id="playerArea" class="empty-box">

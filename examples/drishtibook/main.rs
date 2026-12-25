@@ -9,7 +9,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -48,6 +48,13 @@ struct VoiceQuery {
     lang: Option<String>,
     domain: Option<String>,
     q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PreviewVoiceReq {
+    speaker: Option<String>,
+    #[serde(default = "default_en")]
+    language_code: String,
 }
 
 #[derive(Deserialize)]
@@ -212,8 +219,60 @@ async fn narrate(
         "warnings": res.warnings,
         "request_ids": res.request_ids,
         "clipping": res.clipping,
+        "telemetry": res.telemetry,
         "total_ms": res.total_ms,
         "chunks": res.chunks,
+    })))
+}
+
+async fn preview_voice(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PreviewVoiceReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let api_key = st
+        .resolve_key(&headers)
+        .ok_or_else(|| err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY"))?;
+
+    let sample = match req.language_code.as_str() {
+        "hi-IN" => "नमस्ते! मैं दृष्टिबुक रीडर हूँ। आज का अध्याय सुनने के लिए तैयार हैं?",
+        "mr-IN" => "नमस्कार! मी दृष्टिबुक रीडर आहे. आजचा धडा ऐकण्यासाठी तयार आहात का?",
+        "ta-IN" => "வணக்கம்! நான் திருஷ்டிபுக் வாசிப்பாளர். இன்றைய பாடத்தைக் கேட்கத் தயாரா?",
+        "te-IN" => "నమస్కారం! నేను దృష్టిబుక్ రీడర్ ని. ఈ రోజు పాఠం వినడానికి సిద్ధమా?",
+        "kn-IN" => "ನಮಸ್ಕಾರ! ನಾನು ದೃಷ್ಟಿಬುಕ್ ರೀಡರ್. ಇಂದಿನ ಪಾಠವನ್ನು ಕೇಳಲು ಸಿದ್ಧರಿದ್ದೀರಾ?",
+        "bn-IN" => "নমস্কার! আমি দৃষ্টিবুক রিডার। আজকের অধ্যায় শুনতে প্রস্তুত?",
+        "gu-IN" => "નમસ્તે! હું દૃષ્ટિબુક રીડર છું. આજનો પાઠ સાંભળવા તૈયાર છો?",
+        "pa-IN" => "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਦ੍ਰਿਸ਼ਟੀਬੁੱਕ ਰੀਡਰ ਹਾਂ। ਕੀ ਤੁਸੀਂ ਅੱਜ ਦਾ ਪਾਠ ਸੁਣਨ ਲਈ ਤਿਆਰ ਹੋ?",
+        "ml-IN" => "നമസ്കാരം! ഞാൻ ദൃഷ്ടിബുക്ക് റീഡർ ആണ്. ഇന്നത്തെ പാഠം കേൾക്കാൻ തയ്യാറാണോ?",
+        "od-IN" => "ନମସ୍କାର! ମୁଁ ଦୃଷ୍ଟିବୁକ୍ ରିଡର୍। ଆଜିର ଅଧ୍ୟାୟ ଶୁଣିବାକୁ ପ୍ରସ୍ତୁତ କି?",
+        _ => "Hello! I am DrishtiBook. Ready to listen to today's chapter clearly and comfortably?",
+    };
+
+    let client = BulbulSafeClient::new(ClientConfig::new(&api_key))
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let opts = SpeakOptions {
+        model: "bulbul:v4-pro".to_string(),
+        language_code: req.language_code,
+        speaker: req.speaker,
+        output_audio_codec: "wav".to_string(),
+        ..Default::default()
+    };
+
+    let res = client
+        .speak(sample, &opts, false)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&res.audio);
+    Ok(Json(json!({
+        "ok": true,
+        "mime_type": res.mime_type,
+        "audio_base64": audio_b64,
+        "speaker": res.chunks.first().map(|_| opts.language_code.as_str()),
+        "total_ms": res.total_ms,
+        "warnings": res.warnings,
+        "request_ids": res.request_ids,
     })))
 }
 
@@ -361,9 +420,11 @@ async fn main() {
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/voices", get(voices))
+        .route("/api/preview-voice", post(preview_voice))
         .route("/api/narrate", post(narrate))
         .route("/api/study-aid", post(study_aid))
         .route("/api/doubt", post(doubt))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .fallback_service(ServeDir::new(static_dir))
         .with_state(state);
 

@@ -1,4 +1,5 @@
 const STORAGE_KEY = "drishtibook_sarvam_key";
+const STATE_KEY = "drishtibook_reader_state_v2";
 
 const SAMPLES = [
   {
@@ -35,6 +36,8 @@ let masterAudioEl = null;
 let chunkAudioEl = null;
 let mediaRecorder = null;
 let micChunks = [];
+let lastNarration = null;
+let lastStudyAid = null;
 
 function announce(msg) {
   el("ariaLive").textContent = msg;
@@ -60,6 +63,32 @@ function b64ToBlobUrl(b64, mime) {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
+
+function loadSavedState() {
+  try {
+    return JSON.parse(localStorage.getItem(STATE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(
+      STATE_KEY,
+      JSON.stringify({
+        chapter: el("chapterInput").value,
+        sourceLang: el("sourceLang").value,
+        targetLang: el("targetLang").value,
+        scale,
+        highContrast: document.body.classList.contains("high-contrast"),
+        activeChunkIndex,
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function updateKeyUI() {
@@ -103,14 +132,48 @@ async function loadVoices(preferredLang, query = "") {
   });
 }
 
+async function previewVoice() {
+  const btn = el("previewVoiceBtn");
+  const speaker = el("voiceSelect").value;
+  const language_code = el("targetLang").value;
+  if (!speaker) return;
+  btn.disabled = true;
+  const prevLabel = btn.textContent;
+  btn.textContent = "Loading...";
+  try {
+    const res = await fetch("/api/preview-voice", {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify({ speaker, language_code }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      el("narrateStatus").textContent = `Preview failed: ${data.error}`;
+      return;
+    }
+    const url = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    const p = el("previewAudio");
+    p.src = url;
+    p.play().catch(() => {});
+    el("narrateStatus").textContent = `Previewed ${speaker} (${data.total_ms} ms)`;
+    announce(`Previewing voice ${speaker}`);
+  } catch (err) {
+    el("narrateStatus").textContent = `Preview error: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+  }
+}
+
 function playChunkAt(index) {
   if (!activeChunks.length) return;
   const clamped = Math.max(0, Math.min(activeChunks.length - 1, index));
   activeChunkIndex = clamped;
+  saveState();
   const ch = activeChunks[clamped];
 
   if (masterAudioEl && !masterAudioEl.paused) masterAudioEl.pause();
-  if (chunkAudioEl) {
+  if (chunkAudioEl && ch.url) {
     chunkAudioEl.src = ch.url;
     chunkAudioEl.play().catch(() => {});
   }
@@ -121,9 +184,80 @@ function playChunkAt(index) {
   announce(`Playing section ${clamped + 1} of ${activeChunks.length}`);
 }
 
+function exportOfflineStudyPack() {
+  if (!lastNarration) return;
+  const aid = lastStudyAid || {};
+  const bullets = Array.isArray(aid.summary) ? aid.summary : [];
+  const cards = Array.isArray(aid.flashcards) ? aid.flashcards : [];
+  const html = `<!doctype html>
+<html lang="${escapeHtml(el("targetLang").value)}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>DrishtiBook Offline Study Pack</title>
+  <style>
+    body{font-family:system-ui,sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.6;background:#0e1017;color:#f1f3f9}
+    h1,h2{color:#fbbf24}
+    audio{width:100%;margin:12px 0}
+    .card{background:#181c28;border:1px solid #2e344a;border-radius:10px;padding:16px;margin:14px 0}
+    details{border-top:1px solid #2e344a;padding:8px 0}
+    summary{cursor:pointer;font-weight:600}
+  </style>
+</head>
+<body>
+  <h1>DrishtiBook Offline Study Pack</h1>
+  <p>Generated with <strong>bulbul-safe (Rust)</strong> · Language: ${escapeHtml(el("targetLang").value)} · Voice: ${escapeHtml(el("voiceSelect").value)}</p>
+  <div class="card">
+    <h2>Offline Audio</h2>
+    <audio controls src="data:${escapeHtml(lastNarration.mime_type)};base64,${lastNarration.audio_base64}"></audio>
+  </div>
+  <div class="card">
+    <h2>Chapter Text (Sanitized for Speech)</h2>
+    <p>${escapeHtml(lastNarration.sanitized_text).replace(/\n/g, "<br>")}</p>
+  </div>
+  ${
+    bullets.length || cards.length
+      ? `<div class="card">
+          <h2>Summary &amp; Active-Recall Flashcards</h2>
+          <ul>${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+          ${cards.map((c) => `<details><summary>${escapeHtml(c.q)}</summary><p>${escapeHtml(c.a)}</p></details>`).join("")}
+        </div>`
+      : ""
+  }
+</body>
+</html>`;
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `drishtibook-study-pack-${el("targetLang").value}.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+  announce("Offline study pack exported.");
+}
+
+async function copyBugReport() {
+  if (!lastNarration) return;
+  const clip = lastNarration.clipping;
+  const tel = lastNarration.telemetry;
+  const md = [
+    `### Bulbul v4 Pro Issue / QA Report (via bulbul-safe)`,
+    `- **Language / Voice:** \`${el("targetLang").value}\` / \`${el("voiceSelect").value}\``,
+    `- **Request IDs:** \`${(lastNarration.request_ids || []).join(", ") || "n/a"}\``,
+    `- **Audio QA:** ${clip ? `duration=${clip.duration_sec}s, peak=${clip.peak}, rms=${clip.rms_db} dB, clipped=${clip.clipped_samples}` : "n/a"}`,
+    `- **Telemetry:** ${tel ? `chars=${tel.total_chars}, chunks=${tel.total_chunks}, retries=${tel.total_retries}, headroom_applied=${tel.headroom_applied}` : "n/a"}`,
+    `- **API Warnings:** ${JSON.stringify(lastNarration.warnings || [])}`,
+    `- **bulbul-safe Repairs:** ${JSON.stringify(lastNarration.repairs || [])}`,
+    `- **Observed Issue:** [describe what you heard]`,
+  ].join("\n");
+  await navigator.clipboard.writeText(md);
+  el("narrateStatus").textContent = "Copied bug report Markdown to clipboard!";
+}
+
 async function narrateChapter() {
   const text = el("chapterInput").value.trim();
   if (!text) return;
+  saveState();
 
   const btn = el("narrateBtn");
   const status = el("narrateStatus");
@@ -154,10 +288,12 @@ async function narrateChapter() {
       return;
     }
 
+    lastNarration = data;
     const masterUrl = b64ToBlobUrl(data.audio_base64, data.mime_type);
     const dl = el("downloadMaster");
     dl.href = masterUrl;
     dl.style.display = "inline-flex";
+    el("exportPackBtn").style.display = "inline-flex";
 
     activeChunks = (data.chunks || []).map((c) => ({
       ...c,
@@ -166,6 +302,7 @@ async function narrateChapter() {
     activeChunkIndex = -1;
 
     const clip = data.clipping;
+    const tel = data.telemetry;
     el("playerArea").className = "audio-box";
     el("playerArea").innerHTML = `
       <div class="row-between">
@@ -199,18 +336,19 @@ async function narrateChapter() {
       list.appendChild(b);
     });
 
-    // Protection telemetry log
     const repairs = data.repairs || [];
     const warns = data.warnings || [];
     el("guardLogArea").innerHTML = `
       <div class="card">
         <div class="row-between">
           <h4>🛡️ bulbul-safe Protection Log</h4>
-          <div class="row" style="margin:0;">
-            ${clip ? `<span class="pill ${clip.clipped_samples === 0 ? "ok" : "warn"}">peak ${clip.peak} · clipped ${clip.clipped_samples}</span>` : ""}
-            <span class="pill">repairs: ${repairs.length}</span>
-            <span class="pill ${warns.length ? "warn" : "ok"}">API warnings: ${warns.length}</span>
-          </div>
+          <button id="copyBugBtn" class="btn btn-ghost" type="button" style="padding:4px 8px;font-size:0.8em;">Copy Bug Report</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          ${clip ? `<span class="pill ${clip.clipped_samples === 0 ? "ok" : "warn"}">peak ${clip.peak} · clipped ${clip.clipped_samples}</span>` : ""}
+          ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">limiter ${tel.headroom_applied ? "ON" : "idle"}</span>` : ""}
+          <span class="pill">repairs ${repairs.length}</span>
+          <span class="pill ${warns.length ? "warn" : "ok"}">warnings ${warns.length}</span>
         </div>
         ${
           repairs.length
@@ -225,6 +363,7 @@ async function narrateChapter() {
         <p class="muted" style="margin:6px 0 0;font-size:0.78em;">Request IDs: <code>${escapeHtml((data.request_ids || []).join(", "))}</code></p>
       </div>
     `;
+    el("copyBugBtn").onclick = copyBugReport;
 
     status.textContent = `Ready in ${data.total_ms} ms`;
     announce(`Audio ready. ${data.chunks.length} sections generated.`);
@@ -257,9 +396,9 @@ async function generateStudyAid() {
       status.textContent = `Study aid error: ${data.error}`;
       return;
     }
-    const aid = data.aid || {};
-    const bullets = Array.isArray(aid.summary) ? aid.summary : [];
-    const cards = Array.isArray(aid.flashcards) ? aid.flashcards : [];
+    lastStudyAid = data.aid || {};
+    const bullets = Array.isArray(lastStudyAid.summary) ? lastStudyAid.summary : [];
+    const cards = Array.isArray(lastStudyAid.flashcards) ? lastStudyAid.flashcards : [];
     el("studyAidOut").innerHTML = `
       <div class="card">
         <h4>📝 Chapter Summary &amp; Active-Recall Flashcards</h4>
@@ -362,7 +501,8 @@ async function toggleMic() {
 }
 
 async function init() {
-  // Load samples
+  const saved = loadSavedState();
+
   const chips = el("sampleChips");
   SAMPLES.forEach((s, idx) => {
     const b = document.createElement("button");
@@ -376,38 +516,49 @@ async function init() {
         el("targetLang").value = "hi-IN";
         loadVoices("hi-IN");
       }
+      saveState();
       announce(`Loaded sample: ${s.label}`);
     };
     chips.appendChild(b);
-    if (idx === 0) el("chapterInput").value = s.text;
+    if (idx === 0 && !saved.chapter) el("chapterInput").value = s.text;
   });
 
-  // File upload
+  if (saved.chapter) el("chapterInput").value = saved.chapter;
+  el("chapterInput").oninput = saveState;
+
   el("fileUpload").onchange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     el("chapterInput").value = await file.text();
+    saveState();
     announce(`Loaded file ${file.name}`);
   };
 
-  // Accessibility controls
   const setScale = (s) => {
     scale = Math.max(0.85, Math.min(1.45, s));
     document.documentElement.style.setProperty("--scale", String(scale));
+    saveState();
   };
+  if (typeof saved.scale === "number") setScale(saved.scale);
+  if (saved.highContrast) {
+    document.body.classList.add("high-contrast");
+    el("contrastBtn").setAttribute("aria-pressed", "true");
+  }
+
   el("fontDownBtn").onclick = () => setScale(scale - 0.1);
   el("fontUpBtn").onclick = () => setScale(scale + 0.1);
   el("contrastBtn").onclick = () => {
     const on = document.body.classList.toggle("high-contrast");
     el("contrastBtn").setAttribute("aria-pressed", String(on));
+    saveState();
     announce(on ? "High contrast enabled" : "High contrast disabled");
   };
 
-  // Sliders
   el("paceRange").oninput = () => (el("paceVal").textContent = `${Number(el("paceRange").value).toFixed(2)}×`);
   el("loudnessRange").oninput = () => (el("loudnessVal").textContent = el("loudnessRange").value);
 
-  // Actions
+  el("previewVoiceBtn").onclick = previewVoice;
+  el("exportPackBtn").onclick = exportOfflineStudyPack;
   el("narrateBtn").onclick = narrateChapter;
   el("studyAidBtn").onclick = generateStudyAid;
   el("micBtn").onclick = toggleMic;
@@ -419,7 +570,6 @@ async function init() {
     if (e.key === "Enter") el("askDoubtBtn").click();
   };
 
-  // Keyboard shortcuts (when not typing in inputs)
   document.addEventListener("keydown", (e) => {
     const tag = document.activeElement?.tagName;
     if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
@@ -438,7 +588,6 @@ async function init() {
     }
   });
 
-  // Key modal
   const modal = el("keyModal");
   el("openKeyModal").onclick = () => {
     el("apiKeyInput").value = sessionStorage.getItem(STORAGE_KEY) || "";
@@ -459,28 +608,33 @@ async function init() {
     updateKeyUI();
   };
 
-  // Fetch health + languages + voices
   const health = await fetch("/api/health").then((r) => r.json());
   envHasKey = Boolean(health.has_env_key);
   languages = health.languages || [];
   updateKeyUI();
 
+  const initSrc = saved.sourceLang || "en-IN";
+  const initTgt = saved.targetLang || "hi-IN";
   ["sourceLang", "targetLang"].forEach((id) => {
     const sel = el(id);
     languages.forEach((l) => {
       const opt = document.createElement("option");
       opt.value = l.code;
       opt.textContent = `${l.name} — ${l.native} (${l.code})${l.native_pro_voices ? "" : " *"}`;
-      if (id === "sourceLang" && l.code === "en-IN") opt.selected = true;
-      if (id === "targetLang" && l.code === "hi-IN") opt.selected = true;
+      if (id === "sourceLang" && l.code === initSrc) opt.selected = true;
+      if (id === "targetLang" && l.code === initTgt) opt.selected = true;
       sel.appendChild(opt);
     });
   });
 
-  el("targetLang").onchange = () => loadVoices(el("targetLang").value, el("voiceSearch").value);
+  el("sourceLang").onchange = saveState;
+  el("targetLang").onchange = () => {
+    saveState();
+    loadVoices(el("targetLang").value, el("voiceSearch").value);
+  };
   el("voiceSearch").oninput = () => loadVoices(el("targetLang").value, el("voiceSearch").value);
 
-  await loadVoices("hi-IN");
+  await loadVoices(initTgt);
 }
 
 init();
