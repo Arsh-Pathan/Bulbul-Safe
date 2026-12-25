@@ -3,67 +3,38 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DrishtiBook — Regional Book Reader (bulbul-safe)</title>
+    <title>DrishtiBook — Regional Book Reader by bulbul-safe</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Serif+Devanagari:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Serif+Devanagari:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=0.5.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.6.0" />
   </head>
   <body>
     <a href="#mainContent" class="skip-link">Skip to reader</a>
     <div class="sarvam-aura" aria-hidden="true"></div>
 
-    <div class="sarvam-ticker" role="note" aria-label="Powered by Sarvam AI">
-      <svg class="ticker-star" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" fill="#a7c0f1" />
-      </svg>
-      <svg class="ticker-star" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 1L9.8 6.2L15 8L9.8 9.8L8 15L6.2 9.8L1 8L6.2 6.2L8 1Z" fill="#4250d5" />
-      </svg>
-      <span class="ticker-text">
-        Community-built on Sarvam AI · <strong>bulbul:v4-pro</strong> · Document AI · mayura:v1 · sarvam-105b · saaras:v3
-      </span>
-      <svg class="ticker-star" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 1L9.8 6.2L15 8L9.8 9.8L8 15L6.2 9.8L1 8L6.2 6.2L8 1Z" fill="#4250d5" />
-      </svg>
-      <svg class="ticker-star" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" fill="#a7c0f1" />
-      </svg>
-    </div>
-
+    <!-- Clean Single-Row Navbar (no announcement bar) -->
     <header class="topbar" id="siteTopbar">
       <div class="brand">
-        <span class="wordmark-main">sarvam</span>
-        <span class="wordmark-sep" aria-hidden="true">/</span>
-        <span class="wordmark-title">DrishtiBook</span>
+        <span class="wordmark-main">DrishtiBook</span>
+        <span class="wordmark-sub">by bulbul-safe</span>
       </div>
 
-      <div class="topbar-actions" role="toolbar" aria-label="Reader controls">
-        <button
-          id="safeToggleBtn"
-          class="btn safe-toggle is-on btn-compact"
-          type="button"
-          aria-pressed="true"
-          title="Toggle bulbul-safe protections on or off for comparison"
-        >
-          bulbul-safe: ON
-        </button>
-
-        <button
-          id="paperModeBtn"
-          class="btn btn-secondary btn-compact"
-          type="button"
-          aria-pressed="false"
-        >
-          Warm Paper
-        </button>
-
+      <div class="topbar-actions" role="toolbar" aria-label="Display and key controls">
         <details id="displayMenu" class="display-menu">
           <summary class="btn btn-secondary btn-compact">Display</summary>
           <div class="display-popover">
+            <button
+              id="paperModeBtn"
+              class="btn btn-secondary btn-compact display-full"
+              type="button"
+              aria-pressed="false"
+            >
+              Warm Paper Pages
+            </button>
             <div class="display-row">
               <span class="display-label">Text size</span>
               <div class="display-btns">
@@ -96,187 +67,284 @@
       </div>
     </header>
 
+    <!-- Editorial Hero Header -->
     <section class="sarvam-hero-strip" aria-label="DrishtiBook overview">
       <svg class="hero-motif" width="104" height="24" viewBox="0 0 104 24" fill="none" aria-hidden="true">
         <path d="M4 20H40C44 20 46 16 44 12C42 8 36 8 35 12C34 15 37 17 39.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
-        <path d="M36 20C30 20 26 16 25 10C29 11 32 14 33 18" fill="#ffffff" fill-opacity="0.82" />
-        <path d="M27 20C21 19 18 16 17 12C21 13 24 15.5 25 19" fill="#ffffff" fill-opacity="0.7" />
+        <path d="M36 20C30 20 26 16 25 10C29 11 32 14 33 18" fill="#ffffff" fill-opacity="0.84" />
+        <path d="M27 20C21 19 18 16 17 12C21 13 24 15.5 25 19" fill="#ffffff" fill-opacity="0.72" />
         <path d="M100 20H64C60 20 58 16 60 12C62 8 68 8 69 12C70 15 67 17 64.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
-        <path d="M68 20C74 20 78 16 79 10C75 11 72 14 71 18" fill="#ffffff" fill-opacity="0.82" />
-        <path d="M77 20C83 19 86 16 87 12C83 13 80 15.5 79 19" fill="#ffffff" fill-opacity="0.7" />
+        <path d="M68 20C74 20 78 16 79 10C75 11 72 14 71 18" fill="#ffffff" fill-opacity="0.84" />
+        <path d="M77 20C83 19 86 16 87 12C83 13 80 15.5 79 19" fill="#ffffff" fill-opacity="0.72" />
         <circle cx="52" cy="14" r="2.2" fill="#ffffff" fill-opacity="0.92" />
       </svg>
       <div class="hero-eyebrow">
         <span class="eyebrow-rule" aria-hidden="true"></span>
-        <span>India's Accessible Book Reader</span>
+        <span>Accessible Regional Book Reader</span>
         <span class="eyebrow-rule" aria-hidden="true"></span>
       </div>
-      <h1 class="hero-headline">Read &amp; listen in every Indian voice</h1>
+      <h1 class="hero-headline">Read and listen in every Indian voice</h1>
+      <p class="hero-subtitle">
+        Drop a PDF, textbook photo, or notes. Listen in 11 Indian languages and ask doubts by voice.
+      </p>
     </section>
 
     <div id="ariaLive" class="sr-only" role="status" aria-live="polite"></div>
 
-    <main id="mainContent" class="book-spread">
-      <!-- Left Page: Chapter Source -->
-      <section class="panel book-page page-left" aria-labelledby="inputHeading">
-        <div class="page-head">
-          <h2 id="inputHeading">Chapter</h2>
-          <label class="file-btn btn-compact">
-            Upload PDF / Photo / Text
-            <input id="fileUpload" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.html,.htm,application/pdf,image/*,text/plain,text/markdown,text/html" hidden />
-          </label>
+    <!-- Unified Sarvam-Style Interactive Playground Shell -->
+    <main id="mainContent" class="playground-shell">
+      <div class="stage-tabs-wrap">
+        <div class="reader-tabs" role="tablist" aria-label="Workspace">
+          <button id="tabRead" class="tab-btn" type="button" role="tab" aria-selected="true">
+            Listen &amp; Read
+          </button>
+          <button id="tabDoubt" class="tab-btn" type="button" role="tab" aria-selected="false">
+            Ask a Doubt
+          </button>
+          <button id="tabNotes" class="tab-btn" type="button" role="tab" aria-selected="false">
+            Notes &amp; Safety
+            <span id="notesBadge" class="tab-badge" style="display:none;"></span>
+          </button>
         </div>
+      </div>
 
-        <div class="chip-row" id="sampleChips" aria-label="Sample chapters"></div>
-
-        <label class="sr-only" for="chapterInput">Chapter text</label>
-        <textarea
-          id="chapterInput"
-          class="book-textarea"
-          rows="8"
-          placeholder="Paste a book chapter, notes, Markdown, or HTML here..."
-        ></textarea>
-
-        <div class="essential-grid">
-          <div class="field">
-            <label for="targetLang">Listen in</label>
-            <select id="targetLang"></select>
-          </div>
-          <div class="field">
-            <label for="styleSelect">Style</label>
-            <select id="styleSelect">
-              <option value="hinglish" selected>Everyday Hinglish</option>
-              <option value="colloquial">Casual Spoken</option>
-              <option value="formal">Formal Textbook</option>
-            </select>
-          </div>
-          <div class="field span-2">
-            <label for="voiceSelect">Voice</label>
-            <div class="voice-pick-row">
-              <select id="voiceSelect"></select>
-              <button id="previewVoiceBtn" class="btn btn-secondary" type="button">Preview</button>
-            </div>
-            <audio id="previewAudio" style="display:none;" aria-label="Voice preview player"></audio>
-          </div>
-        </div>
-
-        <details class="more-options">
-          <summary>Voice filter, speed, loudness &amp; options</summary>
-          <div class="more-body">
-            <div class="field">
-              <label for="sourceLang">Source language</label>
-              <select id="sourceLang"></select>
-            </div>
-            <div class="field">
-              <label for="voiceSearch">Filter <span id="voiceCount">224</span> Pro voices</label>
-              <input id="voiceSearch" type="search" placeholder="Search edtech, gu, audiobook..." aria-label="Filter voices" />
-            </div>
-            <div class="field">
-              <label for="paceRange">Reading speed <span id="paceVal" class="mono-val">1.00×</span></label>
-              <input id="paceRange" type="range" min="0.7" max="1.5" step="0.05" value="1.0" />
-            </div>
-            <div class="field">
-              <label for="loudnessRange">Loudness <span id="loudnessVal" class="mono-val">1.0</span> <small id="loudnessNote" class="muted">(clamped ≤ 1.5)</small></label>
-              <input id="loudnessRange" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
-            </div>
-            <div class="checks-row span-2">
-              <label class="check-label">
-                <input id="translateCheck" type="checkbox" checked />
-                <span>Auto-translate when language differs</span>
-              </label>
-              <label class="check-label">
-                <input id="stemCheck" type="checkbox" checked />
-                <span>Read STEM symbols clearly (x², ≥, °C, √)</span>
-              </label>
-            </div>
-          </div>
-        </details>
-
-        <div id="rawModeBanner" class="raw-banner" style="display:none;" role="alert">
-          <strong>Raw mode (bulbul-safe OFF):</strong> Sanitization, chunking, Semaphore(4), loudness clamping, and the clip limiter are bypassed.
-        </div>
-
-        <div class="action-row">
-          <button id="narrateBtn" class="btn btn-primary" type="button">Listen to Chapter →</button>
-          <span id="narrateStatus" class="status-msg" role="status" aria-live="polite"></span>
-        </div>
-      </section>
-
-      <!-- Subtle Book Spine -->
-      <div class="book-spine" aria-hidden="true"></div>
-
-      <!-- Right Page: Clean Tabbed Reader -->
-      <section class="panel book-page page-right" aria-label="Book reader and study tools">
-        <div class="page-head page-head-tabs">
-          <div class="reader-tabs" role="tablist" aria-label="Reader sections">
-            <button id="tabRead" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panelRead">Read &amp; Listen</button>
-            <button id="tabDoubt" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panelDoubt">Ask a Doubt</button>
-            <button id="tabNotes" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panelNotes">
-              Notes &amp; Safety
-              <span id="notesBadge" class="tab-badge" style="display:none;"></span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Tab 1: Read & Listen -->
+      <section class="stage-card" aria-label="DrishtiBook workspace">
+        <!-- Tab 1: Listen & Read -->
         <div id="panelRead" class="tab-panel" role="tabpanel" aria-labelledby="tabRead">
-          <div id="readExports" class="export-bar" style="display:none;">
-            <button id="exportPackBtn" class="btn btn-secondary btn-compact" type="button">Export Offline Pack</button>
-            <a id="downloadMaster" class="btn btn-secondary btn-compact" download="drishtibook-chapter.wav">Download WAV</a>
+          <!-- Sarvam Starter Pill Strip + Upload -->
+          <div class="starter-bar">
+            <div class="chip-row" id="sampleChips" role="group" aria-label="Try a sample chapter"></div>
+            <label class="file-btn btn-compact upload-pill">
+              <span>Upload PDF / Photo / Text</span>
+              <span class="upload-tag">Document AI</span>
+              <input
+                id="fileUpload"
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.html,.htm,application/pdf,image/*,text/plain,text/markdown,text/html"
+                hidden
+              />
+            </label>
           </div>
 
-          <div id="playerArea" class="empty-box book-empty">
-            <p class="book-empty-title">Ready when you are</p>
-            <ol class="start-steps">
-              <li><strong>Pick a chapter</strong><span>Choose a sample above or paste your own text.</span></li>
-              <li><strong>Choose how it sounds</strong><span>Set the language, style, and voice on the left.</span></li>
-              <li><strong>Press Listen</strong><span>Read along page by page while it plays.</span></li>
-            </ol>
+          <!-- Guided 2-Step Split -->
+          <div class="workspace-grid">
+            <!-- Step 1: Chapter Input & Controls -->
+            <div class="pane pane-left">
+              <div class="pane-head">
+                <h2>1. Add your chapter</h2>
+                <span id="charCount" class="char-count" aria-live="polite">0 / 12,000 chars</span>
+              </div>
+
+              <div id="chapterDropzone" class="dropzone">
+                <label class="sr-only" for="chapterInput">Chapter text</label>
+                <textarea
+                  id="chapterInput"
+                  class="book-textarea"
+                  rows="7"
+                  placeholder="Paste a chapter, Markdown, or HTML here — or drag and drop a PDF or photo..."
+                ></textarea>
+                <div class="dropzone-hint" aria-hidden="true">Drop a PDF, image, or .txt file to extract via Document AI (max 10 MB)</div>
+              </div>
+
+              <div class="controls-grid">
+                <div class="field">
+                  <label for="targetLang">Language</label>
+                  <select id="targetLang"></select>
+                </div>
+                <div class="field">
+                  <label for="styleSelect">Tone</label>
+                  <select id="styleSelect">
+                    <option value="hinglish" selected>Everyday Hinglish</option>
+                    <option value="colloquial">Casual Spoken</option>
+                    <option value="formal">Formal Textbook</option>
+                  </select>
+                </div>
+                <div class="field span-2">
+                  <label for="voiceSelect">Voice</label>
+                  <div class="voice-pick-row">
+                    <select id="voiceSelect"></select>
+                    <button id="previewVoiceBtn" class="btn btn-secondary btn-compact preview-btn" type="button">Preview</button>
+                  </div>
+                  <audio id="previewAudio" style="display:none;" aria-label="Voice preview player"></audio>
+                </div>
+              </div>
+
+              <!-- Plain-Language Protection Switch Row -->
+              <div class="guard-strip" id="guardStrip">
+                <button
+                  id="safeToggleBtn"
+                  class="btn safe-toggle is-on btn-compact"
+                  type="button"
+                  aria-pressed="true"
+                  title="Toggle bulbul-safe protections on or off for comparison"
+                >
+                  bulbul-safe: ON
+                </button>
+                <span id="safeHint" class="guard-hint">Cleans HTML/tags, chunks &lt;500 chars &amp; checks clipping</span>
+              </div>
+
+              <div id="rawModeBanner" class="raw-banner" style="display:none;" role="alert">
+                <strong>Raw mode (bulbul-safe OFF):</strong> Sanitization, chunking, Semaphore(4), loudness clamping, and the clip limiter are bypassed.
+              </div>
+
+              <details class="more-options">
+                <summary>Voice filter, speed &amp; advanced options</summary>
+                <div class="more-body">
+                  <div class="field">
+                    <label for="sourceLang">Source language</label>
+                    <select id="sourceLang"></select>
+                  </div>
+                  <div class="field">
+                    <label for="voiceSearch">Filter <span id="voiceCount">224</span> Pro voices</label>
+                    <input id="voiceSearch" type="search" placeholder="Search edtech, gu, audiobook..." aria-label="Filter voices" />
+                  </div>
+                  <div class="field">
+                    <label for="paceRange">Reading speed <span id="paceVal" class="mono-val">1.00x</span></label>
+                    <input id="paceRange" type="range" min="0.7" max="1.5" step="0.05" value="1.0" />
+                  </div>
+                  <div class="field">
+                    <label for="loudnessRange">Loudness <span id="loudnessVal" class="mono-val">1.0</span> <small id="loudnessNote" class="muted">(clamped &le; 1.5)</small></label>
+                    <input id="loudnessRange" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
+                  </div>
+                  <div class="checks-row span-2">
+                    <label class="check-label">
+                      <input id="translateCheck" type="checkbox" checked />
+                      <span>Auto-translate when language differs</span>
+                    </label>
+                    <label class="check-label">
+                      <input id="stemCheck" type="checkbox" checked />
+                      <span>Read STEM symbols clearly (x&sup2;, &ge;, &deg;C, &radic;)</span>
+                    </label>
+                  </div>
+                </div>
+              </details>
+
+              <div class="action-row">
+                <button id="narrateBtn" class="btn btn-primary narrate-cta" type="button">Listen to Chapter &rarr;</button>
+                <span id="narrateStatus" class="status-msg" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+
+            <!-- Step 2: Audio Reader -->
+            <div class="pane pane-right">
+              <div class="pane-head">
+                <h2>2. Listen &amp; read along</h2>
+                <div id="readExports" class="export-bar" style="display:none;">
+                  <button id="exportPackBtn" class="btn btn-secondary btn-compact" type="button">Offline Pack</button>
+                  <a id="downloadMaster" class="btn btn-secondary btn-compact" download="drishtibook-chapter.wav">Download WAV</a>
+                </div>
+              </div>
+
+              <div id="playerArea" class="empty-box book-empty">
+                <p class="book-empty-title">Ready when you are</p>
+                <p class="empty-copy">
+                  Paste your chapter on the left and press <strong>Listen to Chapter</strong>, or start with a quick sample:
+                </p>
+                <button id="quickTryBtn" class="btn btn-primary quick-try-btn" type="button">
+                  Try JEE Physics in Hinglish &rarr;
+                </button>
+                <ol class="start-steps">
+                  <li><strong>Pick or upload</strong><span>Try a sample above, paste text, or drop a PDF / photo.</span></li>
+                  <li><strong>Choose your voice</strong><span>Switch between 11 Indian languages + English and Everyday Hinglish.</span></li>
+                  <li><strong>Compare ON vs OFF</strong><span>Toggle <code>bulbul-safe</code> to hear raw markup and clipping safeguards live.</span></li>
+                </ol>
+              </div>
+            </div>
           </div>
         </div>
 
         <!-- Tab 2: Ask a Doubt -->
         <div id="panelDoubt" class="tab-panel" role="tabpanel" aria-labelledby="tabDoubt" hidden>
-          <div class="tab-intro">
-            <h2>Ask about this chapter</h2>
-            <p class="muted">Type or speak in Hinglish, Hindi, English, or your regional language to get a spoken explanation grounded strictly in the text.</p>
+          <div class="doubt-shell">
+            <div class="tab-intro">
+              <h2>Ask about this chapter</h2>
+              <p class="muted">
+                Type or speak in Hinglish, Hindi, English, or your regional language. Answers stay grounded in the current chapter and play back aloud.
+              </p>
+            </div>
+            <div id="doubtContextInfo" class="context-strip">Active chapter: 0 chars</div>
+            <div class="doubt-bar">
+              <input id="doubtInput" type="text" placeholder="e.g. Kinetic energy formula kya hai?" aria-label="Type your chapter doubt" />
+              <button id="askDoubtBtn" class="btn btn-primary" type="button">Ask</button>
+            </div>
+            <div class="doubt-voice-row">
+              <button id="micBtn" class="btn btn-secondary btn-compact" type="button" aria-pressed="false">Speak Doubt (M)</button>
+              <span id="doubtStatus" class="status-msg" role="status" aria-live="polite"></span>
+            </div>
+            <div id="doubtOut"></div>
           </div>
-          <div class="doubt-bar">
-            <input id="doubtInput" type="text" placeholder="e.g. Mirror formula kya hai?" aria-label="Type your chapter doubt" />
-            <button id="askDoubtBtn" class="btn btn-primary" type="button">Ask</button>
-          </div>
-          <div class="doubt-voice-row">
-            <button id="micBtn" class="btn btn-secondary btn-compact" type="button" aria-pressed="false">Speak Doubt (M)</button>
-            <span id="doubtStatus" class="status-msg" role="status" aria-live="polite"></span>
-          </div>
-          <div id="doubtOut"></div>
         </div>
 
         <!-- Tab 3: Notes & Safety -->
         <div id="panelNotes" class="tab-panel" role="tabpanel" aria-labelledby="tabNotes" hidden>
-          <div class="notes-section">
-            <div class="row-between">
-              <h2>Summary &amp; Flashcards</h2>
-              <button id="studyAidBtn" class="btn btn-primary btn-compact" type="button">Generate</button>
+          <div class="notes-grid">
+            <div class="notes-card">
+              <div class="row-between">
+                <h2>Summary &amp; Flashcards</h2>
+                <button id="studyAidBtn" class="btn btn-primary btn-compact" type="button">Generate</button>
+              </div>
+              <div id="studyAidOut">
+                <p class="muted" style="margin:10px 0 0;">
+                  Generate concise bullet notes and active-recall flashcards from the current chapter via <code>sarvam-105b</code>.
+                </p>
+              </div>
             </div>
-            <div id="studyAidOut">
-              <p class="muted" style="margin:8px 0 0;">Generate concise bullet notes and active-recall flashcards from the current chapter.</p>
+
+            <div class="notes-card">
+              <div id="guardLogArea">
+                <h2>bulbul-safe Report</h2>
+                <p class="muted" style="margin:10px 0 0;">
+                  Convert a chapter to inspect honest clipping QA, sanitization repairs, retries, and full Sarvam request IDs.
+                </p>
+              </div>
             </div>
           </div>
+        </div>
+      </section>
 
-          <div class="notes-section">
-            <div id="guardLogArea">
-              <h2>bulbul-safe Report</h2>
-              <p class="muted" style="margin:8px 0 0;">Convert a chapter to inspect clipping QA, sanitization repairs, retries, and request IDs.</p>
-            </div>
+      <!-- Compact Sarvam 5-Product Stack Strip -->
+      <section class="stack-strip" aria-label="Sarvam AI models used">
+        <div class="stack-card">
+          <div class="stack-num">01</div>
+          <div>
+            <h3>bulbul:v4-pro</h3>
+            <p>Safe chunked narration</p>
+          </div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-num">02</div>
+          <div>
+            <h3>Document AI</h3>
+            <p>PDF &amp; photo OCR</p>
+          </div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-num">03</div>
+          <div>
+            <h3>mayura:v1 + Translate</h3>
+            <p>Hinglish &amp; 11 Indic</p>
+          </div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-num">04</div>
+          <div>
+            <h3>sarvam-105b</h3>
+            <p>Notes &amp; grounded Q&amp;A</p>
+          </div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-num">05</div>
+          <div>
+            <h3>saaras:v3</h3>
+            <p>Voice doubt STT</p>
           </div>
         </div>
       </section>
     </main>
 
     <footer class="sarvam-footer">
-      <div class="footer-brand">Community-built on Sarvam AI (unofficial) · bulbul-safe</div>
-      <div class="footer-meta">5 Sarvam Products · 11 Indian Languages + English · 224 Pro Voices</div>
+      <div class="footer-brand">DrishtiBook · Community-built on Sarvam AI (unofficial) · Powered by bulbul-safe</div>
+      <div class="footer-meta">5 Sarvam APIs · 11 Indian Languages + English · 224 Pro Voices</div>
     </footer>
 
     <!-- Native Accessible API Key Dialog -->
@@ -294,6 +362,6 @@
       </div>
     </dialog>
 
-    <script src="/app.js?v=0.5.0"></script>
+    <script src="/app.js?v=0.6.0"></script>
   </body>
 </html>

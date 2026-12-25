@@ -1,31 +1,43 @@
 const STORAGE_KEY = "drishtibook_sarvam_key";
-const STATE_KEY = "drishtibook_reader_state_v2";
+const STATE_KEY = "drishtibook_reader_state_v3";
+const MAX_CHAPTER_CHARS = 12000;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const SAMPLES = [
   {
-    label: "NCERT Science",
+    label: "JEE Physics",
     lang: "en-IN",
-    text: "## Chapter 10: Light — Reflection and Refraction\n\nWhen a ray of light travels from air into glass, it bends toward the normal. The mirror formula connects object distance u, image distance v, and focal length f: 1/v + 1/u = 1/f.\n\n**Key Law:** The angle of incidence is always equal to the angle of reflection. For a spherical mirror, if the radius of curvature is 20 cm, then f = 10 cm. Notice also that water freezes at 0°C and boils at 100°C, and kinetic energy grows as v^2 (so doubling speed makes energy ≥ 4× higher).",
+    targetLang: "hi-IN",
+    style: "hinglish",
+    text: "## Work, Energy & Power — Quick Revision\n\nWhen a constant force F moves a body through displacement d, work done is W = F × d. Kinetic energy depends on mass m and velocity v: KE = 1/2 mv^2, so doubling speed makes kinetic energy ≥ 4× higher.\n\n**Exam Tip:** Near Earth's surface (g = 9.8 m/s^2), a ball dropped from height h hits the ground at v = √(2gh). Notice also that heating 1 kg of water from 25°C to 100°C absorbs 313.95 kJ of thermal energy.",
   },
   {
-    label: "Hinglish Notes",
+    label: "Startup Pitch (Hinglish)",
     lang: "hi-IN",
-    text: "आज के chapter में हम Light और Reflection का simple concept समझते हैं। जब light की एक ray air से glass में travel करती है, तो वह normal की तरफ bend होती है।\n\nMirror formula याद रखना बहुत easy है: 1/v + 1/u = 1/f. अगर radius of curvature 20 cm है, तो focal length f = 10 cm होगी।",
+    targetLang: "hi-IN",
+    style: "hinglish",
+    text: "आज हम एक simple problem solve कर रहे हैं: India के tier-2 towns में छोटे दुकानदार और किसान रोज़ सुबह mandi rates और UPI billing check करने के लिए 4 अलग apps खोलते हैं।\n\nहमारा voice-first assistant सिर्फ़ एक WhatsApp voice note सुनकर आज का भाव बताता है, Hindi या regional language में bill बनाता है, और हर evening daily profit summary पढ़कर सुनाता है।",
   },
   {
-    label: "History 1857",
-    lang: "en-IN",
-    text: "On 10 May 1857, sepoys in Meerut rose in rebellion and marched overnight to Delhi. Within weeks, uprisings spread across Kanpur, Lucknow, Jhansi, and Arrah.\n\nRani Lakshmibai of Jhansi, Kunwar Singh of Bihar, and Begum Hazrat Mahal of Awadh became enduring symbols of courage. Although the revolt was eventually suppressed in 1858, it ended the rule of the East India Company and reshaped India's struggle for freedom.",
-  },
-  {
-    label: "HTML Stress-Test",
-    lang: "en-IN",
-    text: "<b>Concurrency &amp; Rate Limits:</b> When calling a production speech API with a limit of 4 in-flight requests, firing 5 requests in parallel causes HTTP 429 errors! [YAWN] (whispering) That is why a semaphore bounding concurrency to ≤ 4 with exponential backoff keeps audio pipelines reliable.\n\nAlways sanitize unsupported HTML tags like <break time='1s'/> before synthesis so screen readers never speak raw markup aloud.",
-  },
-  {
-    label: "Hindi",
+    label: "Monsoon Story (Hindi)",
     lang: "hi-IN",
-    text: "सुबह की हल्की धूप में जब हम वाराणसी के पुराने घाटों की ओर निकले, तो चारों तरफ़ मंदिरों की घंटियों और नदी की शांत लहरों की आवाज़ गूँज रही थी। किनारे पर बैठे नाविक अपनी नाव तैयार कर रहे थे।\n\nहमने गरम कुल्हड़ वाली चाय पी और दशाश्वमेध घाट की सीढ़ियों पर बैठकर सूरज को गंगा के पानी पर सुनहरी चमक बिखेरते देखा। उस पल शहर की सारी भागदौड़ थम सी गई थी।",
+    targetLang: "hi-IN",
+    style: "colloquial",
+    text: "जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें किसी तबले की ताल की तरह बज रही थीं। डिब्बे की मद्धम पीली रोशनी में दादाजी ने अपना पुराना पीतल का रेडियो खोला और धीरे से वॉल्यूम घुमाया।\n\nबाहर काली पहाड़ियों के बीच जब बिजली चमकी, तो गीली मिट्टी की सोंधी खुशबू पूरे डिब्बे में फैल गई। उसी पल उन्होंने कहा—असली कहानियाँ किताबों के पन्नों से नहीं, सफ़र की खामोशी से जन्म लेती हैं।",
+  },
+  {
+    label: "Assamese Folktale",
+    lang: "as-IN",
+    targetLang: "as-IN",
+    style: "formal",
+    text: "সন্ধিয়া ব্ৰহ্মপুত্ৰৰ পাৰত যেতিয়া ৰঙা বেলিটো লাহে লাহে ডুবিবলৈ ধৰে, তেতিয়া দূৰৰ নাৱৰীয়াৰ বিহুগীত বতাহত ভাঁহি আহে। গাঁৱৰ বুঢ়া আঁহত গছজোপাৰ তলত ল'ৰা-ছোৱালীবোৰে আইতাৰ মুখৰ পৰা সাধু শুনিবলৈ গোট খায়।\n\nনদীৰ শান্ত ঢৌ আৰু জোনাকী পৰুৱাৰ পোহৰত প্ৰতিটো কাহিনীয়ে নতুন জীৱন পায়। এনেকৈয়ে আমাৰ ভাষা আৰু লোককথা প্ৰজন্মৰ পাছত প্ৰজন্ম জীয়াই থাকে।",
+  },
+  {
+    label: "Messy HTML & Tags (A/B)",
+    lang: "en-IN",
+    targetLang: "en-IN",
+    style: "formal",
+    text: "<h2>Quarterly Reliability Note &amp; Audio QA</h2>\n\n<b>Status:</b> Live pipelines hit HTTP 429 when firing > 4 parallel calls. [YAWN] (whispering) Always strip tags like <break time=\"1s\"/> and unknown cues like [CHUCKLE] before synthesis, and decode entities like 100&deg;C cleanly.\n\n```\nsemaphore.acquire(4)\n```\n\nSee docs at https://bulbul-safe.code-host.online for automated clipping checks and zero-leak narration.",
   },
 ];
 
@@ -81,6 +93,30 @@ function prettyVoice(v, recommended) {
 function currentStyleLabel() {
   const v = el("styleSelect").value;
   return v === "hinglish" ? "Everyday Hinglish" : v === "colloquial" ? "Casual Spoken" : "Formal";
+}
+
+function updateCharCount() {
+  const text = el("chapterInput")?.value || "";
+  const count = Array.from(text).length;
+  const counter = el("charCount");
+  if (counter) {
+    counter.textContent = `${count.toLocaleString()} / ${MAX_CHAPTER_CHARS.toLocaleString()} chars`;
+    counter.classList.toggle("is-over", count > MAX_CHAPTER_CHARS);
+  }
+  const ctx = el("doubtContextInfo");
+  if (ctx) {
+    const langSel = el("targetLang");
+    const langLabel = langSel?.selectedOptions?.[0]?.textContent || langSel?.value || "";
+    ctx.textContent = langLabel
+      ? `Active chapter: ${count.toLocaleString()} chars · ${langLabel}`
+      : `Active chapter: ${count.toLocaleString()} chars`;
+  }
+}
+
+function setActiveSampleChip(label) {
+  document.querySelectorAll("#sampleChips .chip").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.textContent === label));
+  });
 }
 
 function startLoading(styleLabel) {
@@ -139,6 +175,10 @@ function setActiveTab(name) {
     if (t) t.setAttribute("aria-selected", String(active));
     if (p) p.hidden = !active;
   });
+  const activeTab = el(map[name]?.[0]);
+  if (activeTab && typeof activeTab.scrollIntoView === "function") {
+    activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 
 function updateNotesBadge(text) {
@@ -154,6 +194,7 @@ function updateNotesBadge(text) {
 
 function updateSafeToggleUI() {
   const btn = el("safeToggleBtn");
+  const hint = el("safeHint");
   const banner = el("rawModeBanner");
   const note = el("loudnessNote");
   const narrateBtn = el("narrateBtn");
@@ -163,17 +204,19 @@ function updateSafeToggleUI() {
     btn.classList.add("is-on");
     btn.classList.remove("is-off");
     btn.setAttribute("aria-pressed", "true");
+    if (hint) hint.textContent = "Cleans HTML/tags, chunks <500 chars & checks clipping";
     if (banner) banner.style.display = "none";
-    if (note) note.textContent = "(clamped ≤ 1.5)";
-    if (narrateBtn) narrateBtn.textContent = "Listen to Chapter →";
+    if (note) note.textContent = "(clamped <= 1.5)";
+    if (narrateBtn) narrateBtn.textContent = "Listen to Chapter ->".replace("->", "\u2192");
   } else {
     btn.textContent = "bulbul-safe: OFF (Raw)";
     btn.classList.remove("is-on");
     btn.classList.add("is-off");
     btn.setAttribute("aria-pressed", "false");
+    if (hint) hint.textContent = "Raw API bypass — compare unprotected errors & clipping live";
     if (banner) banner.style.display = "block";
-    if (note) note.textContent = "(RAW unclamped!)";
-    if (narrateBtn) narrateBtn.textContent = "Send Raw to bulbul:v4-pro →";
+    if (note) note.textContent = "(RAW unclamped)";
+    if (narrateBtn) narrateBtn.textContent = "Send Raw to bulbul:v4-pro \u2192";
   }
 }
 
@@ -414,19 +457,100 @@ async function copyBugReport() {
     `### Bulbul v4 Pro Issue / QA Report (via bulbul-safe)`,
     `- **Language / Voice:** \`${el("targetLang").value}\` / \`${el("voiceSelect").value}\``,
     `- **Request IDs:** \`${(lastNarration.request_ids || []).join(", ") || "n/a"}\``,
-    `- **Audio QA:** ${clip ? `duration=${clip.duration_sec}s, peak=${clip.peak}, rms=${clip.rms_db} dB, clipped=${clip.clipped_samples}` : "n/a"}`,
+    `- **Audio QA:** ${
+      clip
+        ? `duration=${clip.duration_sec}s, raw_peak=${clip.raw_peak ?? clip.peak}, raw_clipped=${clip.raw_clipped_samples ?? clip.clipped_samples}, out_peak=${clip.peak}, out_clipped=${clip.clipped_samples}, rms=${clip.rms_db} dB`
+        : "n/a"
+    }`,
     `- **Telemetry:** ${tel ? `chars=${tel.total_chars}, chunks=${tel.total_chunks}, retries=${tel.total_retries}, headroom_applied=${tel.headroom_applied}` : "n/a"}`,
     `- **API Warnings:** ${JSON.stringify(lastNarration.warnings || [])}`,
     `- **bulbul-safe Repairs:** ${JSON.stringify(lastNarration.repairs || [])}`,
     `- **Observed Issue:** [describe what you heard]`,
   ].join("\n");
-  await navigator.clipboard.writeText(md);
-  el("narrateStatus").textContent = "Copied bug report Markdown to clipboard!";
+  try {
+    await navigator.clipboard.writeText(md);
+    el("narrateStatus").textContent = "Copied bug report Markdown to clipboard.";
+  } catch (err) {
+    el("narrateStatus").textContent = `Could not copy to clipboard: ${err.message}`;
+  }
+}
+
+async function handleUploadedFile(file) {
+  if (!file) return;
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const msg = `File exceeds 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`;
+    el("narrateStatus").textContent = msg;
+    announce(msg);
+    return;
+  }
+  const lower = (file.name || "").toLowerCase();
+  const isDoc =
+    file.type === "application/pdf" ||
+    file.type.startsWith("image/") ||
+    /\.(pdf|png|jpg|jpeg|webp)$/.test(lower);
+  if (isDoc) {
+    el("narrateStatus").textContent = "Extracting textbook text via Sarvam Document AI...";
+    announce("Extracting text from document using Sarvam Document AI.");
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read uploaded file"));
+        reader.readAsDataURL(file);
+      });
+      const b64 = dataUrl.split(",")[1] || "";
+      const mime =
+        file.type ||
+        (lower.endsWith(".pdf")
+          ? "application/pdf"
+          : lower.endsWith(".png")
+            ? "image/png"
+            : lower.endsWith(".webp")
+              ? "image/webp"
+              : "image/jpeg");
+      const res = await fetch("/api/parse-document", {
+        method: "POST",
+        headers: getHeaders(),
+        body: JSON.stringify({
+          file_base64: b64,
+          filename: file.name,
+          mime_type: mime,
+          language: el("sourceLang").value,
+        }),
+      });
+      const parsed = await res.json();
+      if (!parsed.ok) {
+        el("narrateStatus").textContent = `Document AI error: ${parsed.error}`;
+        announce(`Document extraction failed: ${parsed.error}`);
+        return;
+      }
+      el("chapterInput").value = parsed.text || "";
+      setActiveSampleChip("");
+      updateCharCount();
+      saveState();
+      const msg = `Extracted ${parsed.blocks_count} blocks from ${parsed.pages_processed} page(s) via Document AI (job ${parsed.job_id})`;
+      el("narrateStatus").textContent = msg;
+      announce(msg);
+    } catch (err) {
+      el("narrateStatus").textContent = `Document upload error: ${err.message}`;
+    }
+    return;
+  }
+  el("chapterInput").value = await file.text();
+  setActiveSampleChip("");
+  updateCharCount();
+  saveState();
+  el("narrateStatus").textContent = `Loaded ${file.name}`;
+  announce(`Loaded file ${file.name}`);
 }
 
 async function narrateChapter() {
   const text = el("chapterInput").value.trim();
-  if (!text) return;
+  if (!text) {
+    el("narrateStatus").textContent = "Paste chapter text or pick a sample first.";
+    el("chapterInput").focus();
+    return;
+  }
   saveState();
 
   const btn = el("narrateBtn");
@@ -434,8 +558,8 @@ async function narrateChapter() {
   btn.disabled = true;
   startLoading(currentStyleLabel());
   status.textContent = bulbulSafeEnabled
-    ? "Sanitizing, chunking & narrating via bulbul-safe (Rust)..."
-    : "Sending RAW unprotected request directly to bulbul:v4-pro...";
+    ? "Sanitizing, chunking & narrating via bulbul-safe..."
+    : "Sending raw unprotected request to bulbul:v4-pro...";
   announce(
     bulbulSafeEnabled
       ? "Converting chapter to accessible audio with bulbul-safe enabled."
@@ -510,29 +634,25 @@ async function narrateChapter() {
     const clip = data.clipping;
     const tel = data.telemetry;
     const firstChunk = activeChunks[0] || { text: data.sanitized_text || "", chars: 0 };
-    const styleLabel =
-      el("styleSelect").value === "hinglish"
-        ? "Everyday Hinglish"
-        : el("styleSelect").value === "colloquial"
-          ? "Casual Spoken"
-          : "Formal";
+    const styleLabel = currentStyleLabel();
     currentStyleText = styleLabel;
+    const rawClippedCount = clip ? (clip.raw_clipped_samples ?? clip.clipped_samples ?? 0) : 0;
     const clipSummary = clip
-      ? clip.raw_clipped_samples > 0
-        ? `${clip.duration_sec}s · raw clipped ${clip.raw_clipped_samples} (scaled ${clip.peak})`
+      ? rawClippedCount > 0
+        ? `${clip.duration_sec}s · raw clipped ${rawClippedCount} (scaled ${clip.peak})`
         : `${clip.duration_sec}s · clipped 0`
       : `${data.total_ms} ms`;
     const clipPillCls =
       data.bulbul_safe === false
         ? "err"
-        : clip && clip.raw_clipped_samples > 0
+        : rawClippedCount > 0
           ? "warn"
           : "ok";
     el("playerArea").className = "audio-box";
     el("playerArea").innerHTML = `
       <div class="book-prose" aria-live="polite">
-        <div class="row-between" style="margin-bottom:8px;">
-          <span id="activePageFolio" class="book-prose-folio" style="margin:0;">PAGE 1 OF ${Math.max(1, activeChunks.length)} · ${styleLabel}</span>
+        <div class="row-between" style="margin-bottom:10px;">
+          <span id="activePageFolio" class="book-prose-folio">PAGE 1 OF ${Math.max(1, activeChunks.length)} · ${styleLabel}</span>
           <span class="pill ${clipPillCls}">${clipSummary}</span>
         </div>
         <p id="activePageText" class="book-prose-text">${escapeHtml(firstChunk.text)}</p>
@@ -578,17 +698,18 @@ async function narrateChapter() {
     const warns = data.warnings || [];
     const isSafe = data.bulbul_safe !== false;
     el("guardLogArea").innerHTML = `
-      <div class="card">
-        <div class="row-between">
-          <h4>${isSafe ? "bulbul-safe Protection Log" : "Raw Unprotected Run (bulbul-safe OFF)"}</h4>
-          <div class="row" style="margin:0;gap:6px;">
-            ${!isSafe ? `<button id="rerunSafeBtn" class="btn btn-primary btn-compact" type="button">Re-run with bulbul-safe ON</button>` : ""}
-            <button id="copyBugBtn" class="btn btn-ghost" type="button" style="padding:4px 8px;font-size:0.8em;">Copy Bug Report</button>
-          </div>
+      <div class="row-between">
+        <h2>bulbul-safe Report</h2>
+        <div class="row" style="margin:0;gap:6px;">
+          ${!isSafe ? `<button id="rerunSafeBtn" class="btn btn-primary btn-compact" type="button">Re-run Safe</button>` : ""}
+          <button id="copyBugBtn" class="btn btn-secondary btn-compact" type="button">Copy Report</button>
         </div>
+      </div>
+      <div class="card">
+        <h4>${isSafe ? "Protected Run Summary" : "Raw Unprotected Run (bulbul-safe OFF)"}</h4>
         <div class="row" style="margin-top:8px;">
           <span class="pill ${isSafe ? "ok" : "err"}">${isSafe ? "bulbul-safe: ON" : "RAW UNPROTECTED"}</span>
-          ${clip ? `<span class="pill ${clip.raw_clipped_samples === 0 ? "ok" : "warn"}">raw clipped ${clip.raw_clipped_samples ?? clip.clipped_samples} · out peak ${clip.peak}</span>` : ""}
+          ${clip ? `<span class="pill ${rawClippedCount === 0 ? "ok" : "warn"}">raw clipped ${rawClippedCount} · out peak ${clip.peak}</span>` : ""}
           ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">ceiling ${tel.headroom_applied ? "ON" : isSafe ? "idle" : "OFF"}</span>` : ""}
           <span class="pill">repairs ${repairs.length}</span>
           <span class="pill ${warns.length ? "warn" : "ok"}">warnings ${warns.length}</span>
@@ -598,14 +719,14 @@ async function narrateChapter() {
             ? `<p class="muted" style="margin:8px 0 0;">Sent raw unsanitized text in a single request with unclamped loudness and no headroom limiter.</p>`
             : repairs.length
               ? `<ul class="repair-list">${repairs.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
-              : `<p class="muted" style="margin:6px 0 0;">Input clean — zero repairs required. Bounded by max_in_flight=4 semaphore.</p>`
+              : `<p class="muted" style="margin:8px 0 0;">Input clean — zero repairs required. Bounded by max_in_flight=4 semaphore.</p>`
         }
         ${
           warns.length
-            ? `<p class="muted" style="margin:6px 0 0;color:var(--warn);">API warnings: ${escapeHtml(warns.join(" | "))}</p>`
+            ? `<p class="muted" style="margin:8px 0 0;color:var(--warn);">API warnings: ${escapeHtml(warns.join(" | "))}</p>`
             : ""
         }
-        <p class="muted" style="margin:6px 0 0;font-size:0.78em;">Request IDs: <code>${escapeHtml((data.request_ids || []).join(", "))}</code></p>
+        <p class="muted" style="margin:8px 0 0;font-size:0.78em;word-break:break-all;">Request IDs: <code>${escapeHtml((data.request_ids || []).join(", "))}</code></p>
       </div>
     `;
     el("copyBugBtn").onclick = copyBugReport;
@@ -639,7 +760,7 @@ async function generateStudyAid() {
   const status = el("narrateStatus");
   btn.disabled = true;
   setActiveTab("notes");
-  el("studyAidOut").innerHTML = `<p class="muted" style="margin:8px 0 0;">Generating summary and flashcards via sarvam-105b...</p>`;
+  el("studyAidOut").innerHTML = `<p class="muted" style="margin:10px 0 0;">Generating summary and flashcards via sarvam-105b...</p>`;
   status.textContent = "Generating summary...";
 
   try {
@@ -654,6 +775,7 @@ async function generateStudyAid() {
     });
     const data = await res.json();
     if (!data.ok) {
+      el("studyAidOut").innerHTML = `<p class="muted" style="margin:10px 0 0;color:var(--err);">Error: ${escapeHtml(data.error)}</p>`;
       status.textContent = `Study aid error: ${data.error}`;
       return;
     }
@@ -676,6 +798,7 @@ async function generateStudyAid() {
     status.textContent = "Summary & flashcards ready.";
     announce("Summary and flashcards ready.");
   } catch (err) {
+    el("studyAidOut").innerHTML = `<p class="muted" style="margin:10px 0 0;color:var(--err);">Network error: ${escapeHtml(err.message)}</p>`;
     status.textContent = `Error: ${err.message}`;
   } finally {
     btn.disabled = false;
@@ -684,7 +807,10 @@ async function generateStudyAid() {
 
 async function submitDoubt({ question = null, audio_base64 = null, audio_mime = null }) {
   const chapter = el("chapterInput").value.trim();
-  if (!chapter) return;
+  if (!chapter) {
+    el("doubtStatus").textContent = "Add a chapter in Listen & Read first.";
+    return;
+  }
   const status = el("doubtStatus");
   status.textContent = audio_base64
     ? "Transcribing via saaras:v3 & answering via sarvam-105b + bulbul:v4-pro..."
@@ -714,7 +840,7 @@ async function submitDoubt({ question = null, audio_base64 = null, audio_mime = 
     el("doubtOut").innerHTML = `
       <div class="card">
         <div class="muted"><strong>You asked:</strong> ${escapeHtml(data.question)}</div>
-        <p style="margin:6px 0;">${escapeHtml(data.answer)}</p>
+        <p style="margin:8px 0;">${escapeHtml(data.answer)}</p>
         <audio controls autoplay src="${currentDoubtUrl}"></audio>
       </div>
     `;
@@ -767,6 +893,21 @@ async function toggleMic() {
   }
 }
 
+async function applySample(sample) {
+  el("chapterInput").value = sample.text;
+  el("sourceLang").value = sample.lang;
+  if (sample.style) el("styleSelect").value = sample.style;
+  if (el("voiceSearch")) el("voiceSearch").value = "";
+  setActiveSampleChip(sample.label);
+  if (sample.targetLang) {
+    el("targetLang").value = sample.targetLang;
+    await loadVoices(sample.targetLang);
+  }
+  updateCharCount();
+  saveState();
+  announce(`Loaded sample: ${sample.label}`);
+}
+
 async function init() {
   const saved = loadSavedState();
 
@@ -776,84 +917,55 @@ async function init() {
     b.type = "button";
     b.className = "chip";
     b.textContent = s.label;
-    b.onclick = () => {
-      el("chapterInput").value = s.text;
-      el("sourceLang").value = s.lang;
-      if (el("voiceSearch")) el("voiceSearch").value = "";
-      if (s.lang === "hi-IN") {
-        el("targetLang").value = "hi-IN";
-        loadVoices("hi-IN");
-      }
-      saveState();
-      announce(`Loaded sample: ${s.label}`);
-    };
+    b.setAttribute("aria-pressed", "false");
+    b.onclick = () => applySample(s);
     chips.appendChild(b);
-    if (idx === 0 && !saved.chapter) el("chapterInput").value = s.text;
+    if (idx === 0 && !saved.chapter) {
+      el("chapterInput").value = s.text;
+      b.setAttribute("aria-pressed", "true");
+    }
   });
 
   if (saved.chapter) el("chapterInput").value = saved.chapter;
-  el("chapterInput").oninput = saveState;
+  el("chapterInput").oninput = () => {
+    setActiveSampleChip("");
+    updateCharCount();
+    saveState();
+  };
+
+  const quickTryBtn = el("quickTryBtn");
+  if (quickTryBtn) {
+    quickTryBtn.onclick = async () => {
+      await applySample(SAMPLES[0]);
+      narrateChapter();
+    };
+  }
 
   el("fileUpload").onchange = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const lower = (file.name || "").toLowerCase();
-    const isDoc =
-      file.type === "application/pdf" ||
-      file.type.startsWith("image/") ||
-      /\.(pdf|png|jpg|jpeg|webp)$/.test(lower);
-    if (isDoc) {
-      el("narrateStatus").textContent = "Extracting textbook text via Sarvam Document AI...";
-      announce("Extracting text from document using Sarvam Document AI.");
-      try {
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.onerror = () => reject(new Error("Could not read uploaded file"));
-          reader.readAsDataURL(file);
-        });
-        const b64 = dataUrl.split(",")[1] || "";
-        const mime =
-          file.type ||
-          (lower.endsWith(".pdf")
-            ? "application/pdf"
-            : lower.endsWith(".png")
-              ? "image/png"
-              : lower.endsWith(".webp")
-                ? "image/webp"
-                : "image/jpeg");
-        const res = await fetch("/api/parse-document", {
-          method: "POST",
-          headers: getHeaders(),
-          body: JSON.stringify({
-            file_base64: b64,
-            filename: file.name,
-            mime_type: mime,
-            language: el("sourceLang").value,
-          }),
-        });
-        const parsed = await res.json();
-        if (!parsed.ok) {
-          el("narrateStatus").textContent = `Document AI error: ${parsed.error}`;
-          announce(`Document extraction failed: ${parsed.error}`);
-          return;
-        }
-        el("chapterInput").value = parsed.text || "";
-        saveState();
-        const msg = `Extracted ${parsed.blocks_count} blocks from ${parsed.pages_processed} page(s) via Document AI (job ${parsed.job_id})`;
-        el("narrateStatus").textContent = msg;
-        announce(msg);
-      } catch (err) {
-        el("narrateStatus").textContent = `Document upload error: ${err.message}`;
-      }
-      e.target.value = "";
-      return;
-    }
-    el("chapterInput").value = await file.text();
-    saveState();
-    announce(`Loaded file ${file.name}`);
+    await handleUploadedFile(file);
     e.target.value = "";
   };
+
+  const dropzone = el("chapterDropzone");
+  if (dropzone) {
+    ["dragenter", "dragover"].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.add("is-dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("is-dragover");
+      });
+    });
+    dropzone.addEventListener("drop", async (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) await handleUploadedFile(file);
+    });
+  }
 
   const setScale = (s) => {
     scale = Math.max(0.85, Math.min(1.45, s));
@@ -889,7 +1001,7 @@ async function init() {
     const on = document.body.classList.toggle("paper-pages");
     el("paperModeBtn").setAttribute("aria-pressed", String(on));
     saveState();
-    announce(on ? "Warm paper book pages enabled" : "Sarvam light book pages enabled");
+    announce(on ? "Warm paper pages enabled" : "Sarvam light pages enabled");
   };
   el("contrastBtn").onclick = () => {
     const on = document.body.classList.toggle("high-contrast");
@@ -898,7 +1010,7 @@ async function init() {
     announce(on ? "High contrast enabled" : "High contrast disabled");
   };
 
-  el("paceRange").oninput = () => (el("paceVal").textContent = `${Number(el("paceRange").value).toFixed(2)}×`);
+  el("paceRange").oninput = () => (el("paceVal").textContent = `${Number(el("paceRange").value).toFixed(2)}x`);
   el("loudnessRange").oninput = () => (el("loudnessVal").textContent = el("loudnessRange").value);
 
   el("previewVoiceBtn").onclick = previewVoice;
@@ -952,9 +1064,21 @@ async function init() {
     if (e.key === "Enter") el("askDoubtBtn").click();
   };
 
+  // WCAG-safe global shortcuts: never hijack keys on interactive controls or inside open dialogs
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     const tag = document.activeElement?.tagName;
-    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+    if (
+      tag === "TEXTAREA" ||
+      tag === "INPUT" ||
+      tag === "SELECT" ||
+      tag === "BUTTON" ||
+      tag === "SUMMARY" ||
+      tag === "A" ||
+      tag === "AUDIO"
+    ) {
+      return;
+    }
     if (e.code === "Space") {
       e.preventDefault();
       const activeEl =
@@ -1006,9 +1130,20 @@ async function init() {
     updateKeyUI();
   };
 
-  const health = await fetch("/api/health").then((r) => r.json());
-  envHasKey = Boolean(health.has_env_key);
-  languages = health.languages || [];
+  try {
+    const health = await fetch("/api/health").then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    });
+    envHasKey = Boolean(health.has_env_key);
+    languages = health.languages || [];
+  } catch (err) {
+    el("narrateStatus").textContent = `Could not reach server (${err.message}).`;
+    el("keyStatus").textContent = "Offline";
+    el("keyStatus").className = "key-dot missing";
+    updateCharCount();
+    return;
+  }
   updateKeyUI();
 
   const initSrc = saved.sourceLang || "en-IN";
@@ -1028,6 +1163,7 @@ async function init() {
 
   el("sourceLang").onchange = saveState;
   el("targetLang").onchange = () => {
+    updateCharCount();
     saveState();
     loadVoices(el("targetLang").value, el("voiceSearch").value);
   };
@@ -1037,6 +1173,7 @@ async function init() {
   };
   el("voiceSearch").oninput = () => loadVoices(el("targetLang").value, el("voiceSearch").value);
 
+  updateCharCount();
   await loadVoices(initTgt);
 }
 
