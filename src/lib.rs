@@ -18,7 +18,7 @@ pub use client::{
     TelemetrySummary,
 };
 pub use sanitizer::{SanitizeOptions, SanitizedText, sanitize_for_bulbul, strip_bulbul_tags};
-pub use sarvam::{SarvamCompanionClient, TranscribeResult};
+pub use sarvam::{SarvamCompanionClient, TranscribeResult, TranslateStyle};
 pub use voices::{
     PRO_SPEAKERS, SUPPORTED_LANGUAGES, VoiceInfo, is_valid_pro_speaker, list_voices,
     recommended_reader,

@@ -3,22 +3,27 @@ const STATE_KEY = "drishtibook_reader_state_v2";
 
 const SAMPLES = [
   {
-    label: "NCERT Science (Formulas + °C)",
+    label: "NCERT Science",
     lang: "en-IN",
     text: "## Chapter 10: Light — Reflection and Refraction\n\nWhen a ray of light travels from air into glass, it bends toward the normal. The mirror formula connects object distance u, image distance v, and focal length f: 1/v + 1/u = 1/f.\n\n**Key Law:** The angle of incidence is always equal to the angle of reflection. For a spherical mirror, if the radius of curvature is 20 cm, then f = 10 cm. Notice also that water freezes at 0°C and boils at 100°C, and kinetic energy grows as v^2 (so doubling speed makes energy ≥ 4× higher).",
   },
   {
-    label: "Indian History (1857)",
+    label: "Hinglish Notes",
+    lang: "hi-IN",
+    text: "आज के chapter में हम Light और Reflection का simple concept समझते हैं। जब light की एक ray air से glass में travel करती है, तो वह normal की तरफ bend होती है।\n\nMirror formula याद रखना बहुत easy है: 1/v + 1/u = 1/f. अगर radius of curvature 20 cm है, तो focal length f = 10 cm होगी।",
+  },
+  {
+    label: "History 1857",
     lang: "en-IN",
     text: "On 10 May 1857, sepoys in Meerut rose in rebellion and marched overnight to Delhi. Within weeks, uprisings spread across Kanpur, Lucknow, Jhansi, and Arrah.\n\nRani Lakshmibai of Jhansi, Kunwar Singh of Bihar, and Begum Hazrat Mahal of Awadh became enduring symbols of courage. Although the revolt was eventually suppressed in 1858, it ended the rule of the East India Company and reshaped India's struggle for freedom.",
   },
   {
-    label: "CS Notes (HTML + Tag Stress-Test)",
+    label: "HTML Stress-Test",
     lang: "en-IN",
     text: "<b>Concurrency &amp; Rate Limits:</b> When calling a production speech API with a limit of 4 in-flight requests, firing 5 requests in parallel causes HTTP 429 errors! [YAWN] (whispering) That is why a semaphore bounding concurrency to ≤ 4 with exponential backoff keeps audio pipelines reliable.\n\nAlways sanitize unsupported HTML tags like <break time='1s'/> before synthesis so screen readers never speak raw markup aloud.",
   },
   {
-    label: "हिन्दी अध्याय (Devanagari)",
+    label: "Hindi",
     lang: "hi-IN",
     text: "सुबह की हल्की धूप में जब हम वाराणसी के पुराने घाटों की ओर निकले, तो चारों तरफ़ मंदिरों की घंटियों और नदी की शांत लहरों की आवाज़ गूँज रही थी। किनारे पर बैठे नाविक अपनी नाव तैयार कर रहे थे।\n\nहमने गरम कुल्हड़ वाली चाय पी और दशाश्वमेध घाट की सीढ़ियों पर बैठकर सूरज को गंगा के पानी पर सुनहरी चमक बिखेरते देखा। उस पल शहर की सारी भागदौड़ थम सी गई थी।",
   },
@@ -38,6 +43,58 @@ let mediaRecorder = null;
 let micChunks = [];
 let lastNarration = null;
 let lastStudyAid = null;
+let bulbulSafeEnabled = true;
+
+function setActiveTab(name) {
+  const map = {
+    read: ["tabRead", "panelRead"],
+    doubt: ["tabDoubt", "panelDoubt"],
+    notes: ["tabNotes", "panelNotes"],
+  };
+  Object.entries(map).forEach(([key, [tabId, panelId]]) => {
+    const active = key === name;
+    const t = el(tabId);
+    const p = el(panelId);
+    if (t) t.setAttribute("aria-selected", String(active));
+    if (p) p.hidden = !active;
+  });
+}
+
+function updateNotesBadge(text) {
+  const badge = el("notesBadge");
+  if (!badge) return;
+  if (text) {
+    badge.textContent = text;
+    badge.style.display = "inline-flex";
+  } else {
+    badge.style.display = "none";
+  }
+}
+
+function updateSafeToggleUI() {
+  const btn = el("safeToggleBtn");
+  const banner = el("rawModeBanner");
+  const note = el("loudnessNote");
+  const narrateBtn = el("narrateBtn");
+  if (!btn) return;
+  if (bulbulSafeEnabled) {
+    btn.textContent = "bulbul-safe: ON";
+    btn.classList.add("is-on");
+    btn.classList.remove("is-off");
+    btn.setAttribute("aria-pressed", "true");
+    if (banner) banner.style.display = "none";
+    if (note) note.textContent = "(clamped ≤ 1.5)";
+    if (narrateBtn) narrateBtn.textContent = "Listen to Chapter →";
+  } else {
+    btn.textContent = "bulbul-safe: OFF (Raw)";
+    btn.classList.remove("is-on");
+    btn.classList.add("is-off");
+    btn.setAttribute("aria-pressed", "false");
+    if (banner) banner.style.display = "block";
+    if (note) note.textContent = "(RAW unclamped!)";
+    if (narrateBtn) narrateBtn.textContent = "Send Raw to bulbul:v4-pro →";
+  }
+}
 
 function announce(msg) {
   el("ariaLive").textContent = msg;
@@ -81,6 +138,9 @@ function saveState() {
         chapter: el("chapterInput").value,
         sourceLang: el("sourceLang").value,
         targetLang: el("targetLang").value,
+        translationStyle: el("styleSelect").value,
+        bulbulSafe: bulbulSafeEnabled,
+        paperPages: document.body.classList.contains("paper-pages"),
         scale,
         highContrast: document.body.classList.contains("high-contrast"),
         activeChunkIndex,
@@ -94,14 +154,14 @@ function saveState() {
 function updateKeyUI() {
   const pill = el("keyStatus");
   if (sessionStorage.getItem(STORAGE_KEY)) {
-    pill.textContent = "Key ready (session)";
-    pill.className = "key-pill ok";
+    pill.textContent = "Session key";
+    pill.className = "key-dot ok";
   } else if (envHasKey) {
-    pill.textContent = "Key ready (.env)";
-    pill.className = "key-pill ok";
+    pill.textContent = "Key ready";
+    pill.className = "key-dot ok";
   } else {
-    pill.textContent = "Key not set";
-    pill.className = "key-pill missing";
+    pill.textContent = "No key";
+    pill.className = "key-dot missing";
   }
 }
 
@@ -122,7 +182,12 @@ async function loadVoices(preferredLang, query = "") {
 
   const sel = el("voiceSelect");
   sel.innerHTML = "";
-  const rec = data.recommended_reader;
+  const useHinglishRec =
+    !query.trim() &&
+    preferredLang === "hi-IN" &&
+    el("styleSelect").value === "hinglish" &&
+    data.recommended_hinglish_reader;
+  const rec = useHinglishRec ? data.recommended_hinglish_reader : data.recommended_reader;
   allVoices.forEach((v) => {
     const opt = document.createElement("option");
     opt.value = v.id;
@@ -177,11 +242,16 @@ function playChunkAt(index) {
     chunkAudioEl.src = ch.url;
     chunkAudioEl.play().catch(() => {});
   }
+  const folio = el("activePageFolio");
+  const textEl = el("activePageText");
+  if (folio) folio.textContent = `PAGE ${clamped + 1} OF ${activeChunks.length} · ${ch.chars} CHARS`;
+  if (textEl) textEl.textContent = ch.text;
+
   document.querySelectorAll(".chunk-btn").forEach((b, i) => {
     b.classList.toggle("active", i === clamped);
     if (i === clamped) b.scrollIntoView({ block: "nearest", behavior: "smooth" });
   });
-  announce(`Playing section ${clamped + 1} of ${activeChunks.length}`);
+  announce(`Page ${clamped + 1} of ${activeChunks.length}`);
 }
 
 function exportOfflineStudyPack() {
@@ -196,12 +266,12 @@ function exportOfflineStudyPack() {
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
   <title>DrishtiBook Offline Study Pack</title>
   <style>
-    body{font-family:system-ui,sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.6;background:#0e1017;color:#f1f3f9}
-    h1,h2{color:#fbbf24}
+    body{font-family:"Plus Jakarta Sans",system-ui,sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.6;background:#141942;color:#f8f9fe}
+    h1,h2{color:#f7b24a}
     audio{width:100%;margin:12px 0}
-    .card{background:#181c28;border:1px solid #2e344a;border-radius:10px;padding:16px;margin:14px 0}
-    details{border-top:1px solid #2e344a;padding:8px 0}
-    summary{cursor:pointer;font-weight:600}
+    .card{background:#161a3d;border:1.5px solid #3b4382;border-radius:14px;padding:18px;margin:16px 0;box-shadow:5px 5px 0 #f4efe6}
+    details{border-top:1px solid #3b4382;padding:8px 0}
+    summary{cursor:pointer;font-weight:700}
   </style>
 </head>
 <body>
@@ -262,8 +332,14 @@ async function narrateChapter() {
   const btn = el("narrateBtn");
   const status = el("narrateStatus");
   btn.disabled = true;
-  status.textContent = "Sanitizing, chunking & narrating via bulbul-safe (Rust)...";
-  announce("Converting chapter to accessible audio. Please wait.");
+  status.textContent = bulbulSafeEnabled
+    ? "Sanitizing, chunking & narrating via bulbul-safe (Rust)..."
+    : "Sending RAW unprotected request directly to bulbul:v4-pro...";
+  announce(
+    bulbulSafeEnabled
+      ? "Converting chapter to accessible audio with bulbul-safe enabled."
+      : "Sending raw unprotected request to bulbul v4 pro."
+  );
 
   try {
     const res = await fetch("/api/narrate", {
@@ -278,22 +354,44 @@ async function narrateChapter() {
         loudness: Number(el("loudnessRange").value),
         translate: el("translateCheck").checked,
         normalize_textbook: el("stemCheck").checked,
+        translation_style: el("styleSelect").value,
+        bulbul_safe: bulbulSafeEnabled,
       }),
     });
     const data = await res.json();
     if (!data.ok) {
       status.textContent = `Error: ${data.error}`;
       announce(`Error: ${data.error}`);
+      if (data.bulbul_safe === false) {
+        updateNotesBadge("!");
+        setActiveTab("notes");
+        el("guardLogArea").innerHTML = `
+          <div class="card">
+            <div class="row-between">
+              <h4>Raw bulbul:v4-pro Error (bulbul-safe OFF)</h4>
+              <button id="rerunSafeBtn" class="btn btn-primary btn-compact" type="button">Re-run with bulbul-safe ON</button>
+            </div>
+            <p style="margin:8px 0 0;font-size:0.88em;color:var(--err);">${escapeHtml(data.error)}</p>
+            <p class="muted" style="margin:6px 0 0;">This is the exact failure mode <code>bulbul-safe</code> guards against automatically.</p>
+          </div>
+        `;
+        el("rerunSafeBtn").onclick = () => {
+          bulbulSafeEnabled = true;
+          updateSafeToggleUI();
+          saveState();
+          narrateChapter();
+        };
+      }
       btn.disabled = false;
       return;
     }
 
     lastNarration = data;
-    const masterUrl = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    const exportsBar = el("readExports");
+    if (exportsBar) exportsBar.style.display = "flex";
     const dl = el("downloadMaster");
-    dl.href = masterUrl;
-    dl.style.display = "inline-flex";
-    el("exportPackBtn").style.display = "inline-flex";
+    dl.href = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    const masterUrl = dl.href;
 
     activeChunks = (data.chunks || []).map((c) => ({
       ...c,
@@ -303,19 +401,33 @@ async function narrateChapter() {
 
     const clip = data.clipping;
     const tel = data.telemetry;
+    const firstChunk = activeChunks[0] || { text: data.sanitized_text || "", chars: 0 };
+    const styleLabel =
+      el("styleSelect").value === "hinglish"
+        ? "Everyday Hinglish"
+        : el("styleSelect").value === "colloquial"
+          ? "Casual Spoken"
+          : "Formal";
     el("playerArea").className = "audio-box";
     el("playerArea").innerHTML = `
-      <div class="row-between">
-        <strong>Full Stitched Chapter (${clip ? `${clip.duration_sec}s` : ""} · ${(data.audio_bytes / 1024).toFixed(0)} KB)</strong>
-        <span class="pill ok">${data.chunks.length} section${data.chunks.length === 1 ? "" : "s"} · ${data.total_ms} ms</span>
+      <div class="book-prose" aria-live="polite">
+        <div class="row-between" style="margin-bottom:8px;">
+          <span id="activePageFolio" class="book-prose-folio" style="margin:0;">PAGE 1 OF ${Math.max(1, activeChunks.length)} · ${styleLabel}</span>
+          <span class="pill ${data.bulbul_safe === false ? "err" : "ok"}">${clip ? `${clip.duration_sec}s · clipped ${clip.clipped_samples}` : `${data.total_ms} ms`}</span>
+        </div>
+        <p id="activePageText" class="book-prose-text">${escapeHtml(firstChunk.text)}</p>
       </div>
       <audio id="masterAudio" controls autoplay src="${masterUrl}"></audio>
-      <div class="row" style="margin-top:6px;">
-        <button id="prevSecBtn" class="btn btn-secondary" type="button">⏮ Prev (J)</button>
-        <button id="nextSecBtn" class="btn btn-secondary" type="button">Next (L) ⏭</button>
+      <div class="page-turn-bar">
+        <button id="prevSecBtn" class="btn btn-secondary btn-compact" type="button">Prev Page (J)</button>
+        <span class="muted">${(data.audio_bytes / 1024).toFixed(0)} KB · ${data.total_ms} ms</span>
+        <button id="nextSecBtn" class="btn btn-secondary btn-compact" type="button">Next Page (L)</button>
         <audio id="chunkAudio" style="display:none;"></audio>
       </div>
-      <div class="chunk-list" id="chunkList" role="list" aria-label="Chapter sections"></div>
+      <details class="pages-drawer">
+        <summary>All Pages (${activeChunks.length})</summary>
+        <div class="chunk-list" id="chunkList" role="list" aria-label="Book pages"></div>
+      </details>
     `;
 
     masterAudioEl = el("masterAudio");
@@ -330,40 +442,58 @@ async function narrateChapter() {
     activeChunks.forEach((ch, idx) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "chunk-btn";
-      b.innerHTML = `<div class="chunk-meta">Section ${idx + 1} · ${ch.chars} chars · ${ch.latency_ms} ms</div><div>${escapeHtml(ch.text)}</div>`;
+      b.className = idx === 0 ? "chunk-btn active" : "chunk-btn";
+      b.innerHTML = `<div class="chunk-meta">Page ${idx + 1} · ${ch.chars} chars · ${ch.latency_ms} ms</div><div>${escapeHtml(ch.text)}</div>`;
       b.onclick = () => playChunkAt(idx);
       list.appendChild(b);
     });
+    activeChunkIndex = 0;
 
     const repairs = data.repairs || [];
     const warns = data.warnings || [];
+    const isSafe = data.bulbul_safe !== false;
     el("guardLogArea").innerHTML = `
       <div class="card">
         <div class="row-between">
-          <h4>🛡️ bulbul-safe Protection Log</h4>
-          <button id="copyBugBtn" class="btn btn-ghost" type="button" style="padding:4px 8px;font-size:0.8em;">Copy Bug Report</button>
+          <h4>${isSafe ? "bulbul-safe Protection Log" : "Raw Unprotected Run (bulbul-safe OFF)"}</h4>
+          <div class="row" style="margin:0;gap:6px;">
+            ${!isSafe ? `<button id="rerunSafeBtn" class="btn btn-primary btn-compact" type="button">Re-run with bulbul-safe ON</button>` : ""}
+            <button id="copyBugBtn" class="btn btn-ghost" type="button" style="padding:4px 8px;font-size:0.8em;">Copy Bug Report</button>
+          </div>
         </div>
         <div class="row" style="margin-top:8px;">
+          <span class="pill ${isSafe ? "ok" : "err"}">${isSafe ? "bulbul-safe: ON" : "RAW UNPROTECTED"}</span>
           ${clip ? `<span class="pill ${clip.clipped_samples === 0 ? "ok" : "warn"}">peak ${clip.peak} · clipped ${clip.clipped_samples}</span>` : ""}
-          ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">limiter ${tel.headroom_applied ? "ON" : "idle"}</span>` : ""}
+          ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">limiter ${tel.headroom_applied ? "ON" : isSafe ? "idle" : "OFF"}</span>` : ""}
           <span class="pill">repairs ${repairs.length}</span>
           <span class="pill ${warns.length ? "warn" : "ok"}">warnings ${warns.length}</span>
         </div>
         ${
-          repairs.length
-            ? `<ul style="margin:8px 0 0;padding-left:18px;font-size:0.84em;color:#fde68a;">${repairs.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
-            : `<p class="muted" style="margin:6px 0 0;">Input clean — zero repairs required. Bounded by max_in_flight=4 semaphore.</p>`
+          !isSafe
+            ? `<p class="muted" style="margin:8px 0 0;">Sent raw unsanitized text in a single request with unclamped loudness and no headroom limiter.</p>`
+            : repairs.length
+              ? `<ul class="repair-list">${repairs.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
+              : `<p class="muted" style="margin:6px 0 0;">Input clean — zero repairs required. Bounded by max_in_flight=4 semaphore.</p>`
         }
         ${
           warns.length
-            ? `<p class="muted" style="margin:6px 0 0;color:#fbbf24;">API warnings: ${escapeHtml(warns.join(" | "))}</p>`
+            ? `<p class="muted" style="margin:6px 0 0;color:var(--warn);">API warnings: ${escapeHtml(warns.join(" | "))}</p>`
             : ""
         }
         <p class="muted" style="margin:6px 0 0;font-size:0.78em;">Request IDs: <code>${escapeHtml((data.request_ids || []).join(", "))}</code></p>
       </div>
     `;
     el("copyBugBtn").onclick = copyBugReport;
+    updateNotesBadge(!isSafe ? "RAW" : repairs.length ? String(repairs.length) : "");
+    setActiveTab("read");
+    if (!isSafe && el("rerunSafeBtn")) {
+      el("rerunSafeBtn").onclick = () => {
+        bulbulSafeEnabled = true;
+        updateSafeToggleUI();
+        saveState();
+        narrateChapter();
+      };
+    }
 
     status.textContent = `Ready in ${data.total_ms} ms`;
     announce(`Audio ready. ${data.chunks.length} sections generated.`);
@@ -380,7 +510,9 @@ async function generateStudyAid() {
   const btn = el("studyAidBtn");
   const status = el("narrateStatus");
   btn.disabled = true;
-  status.textContent = "Generating summary & flashcards via sarvam-105b...";
+  setActiveTab("notes");
+  el("studyAidOut").innerHTML = `<p class="muted" style="margin:8px 0 0;">Generating summary and flashcards via sarvam-105b...</p>`;
+  status.textContent = "Generating summary...";
 
   try {
     const res = await fetch("/api/study-aid", {
@@ -389,6 +521,7 @@ async function generateStudyAid() {
       body: JSON.stringify({
         text,
         language_code: el("targetLang").value,
+        translation_style: el("styleSelect").value,
       }),
     });
     const data = await res.json();
@@ -401,7 +534,7 @@ async function generateStudyAid() {
     const cards = Array.isArray(lastStudyAid.flashcards) ? lastStudyAid.flashcards : [];
     el("studyAidOut").innerHTML = `
       <div class="card">
-        <h4>📝 Chapter Summary &amp; Active-Recall Flashcards</h4>
+        <h4>Chapter Summary &amp; Active-Recall Flashcards</h4>
         <ul style="margin:6px 0;padding-left:18px;font-size:0.9em;">
           ${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}
         </ul>
@@ -440,6 +573,7 @@ async function submitDoubt({ question = null, audio_base64 = null, audio_mime = 
         audio_mime,
         language_code: el("targetLang").value,
         speaker: el("voiceSelect").value || null,
+        translation_style: el("styleSelect").value,
       }),
     });
     const data = await res.json();
@@ -468,7 +602,7 @@ async function toggleMic() {
     mediaRecorder.stop();
     btn.classList.remove("recording");
     btn.setAttribute("aria-pressed", "false");
-    btn.textContent = "🎙️ Speak Doubt (M)";
+    btn.textContent = "Speak Doubt (M)";
     return;
   }
   try {
@@ -492,7 +626,7 @@ async function toggleMic() {
     mediaRecorder.start();
     btn.classList.add("recording");
     btn.setAttribute("aria-pressed", "true");
-    btn.textContent = "⏹ Stop & Ask";
+    btn.textContent = "Stop & Ask";
     el("doubtStatus").textContent = "Listening... speak your question then click Stop.";
     announce("Recording your voice doubt.");
   } catch (err) {
@@ -540,6 +674,13 @@ async function init() {
     saveState();
   };
   if (typeof saved.scale === "number") setScale(saved.scale);
+  if (typeof saved.bulbulSafe === "boolean") bulbulSafeEnabled = saved.bulbulSafe;
+  updateSafeToggleUI();
+  if (saved.translationStyle) el("styleSelect").value = saved.translationStyle;
+  if (saved.paperPages) {
+    document.body.classList.add("paper-pages");
+    el("paperModeBtn").setAttribute("aria-pressed", "true");
+  }
   if (saved.highContrast) {
     document.body.classList.add("high-contrast");
     el("contrastBtn").setAttribute("aria-pressed", "true");
@@ -547,6 +688,22 @@ async function init() {
 
   el("fontDownBtn").onclick = () => setScale(scale - 0.1);
   el("fontUpBtn").onclick = () => setScale(scale + 0.1);
+  el("safeToggleBtn").onclick = () => {
+    bulbulSafeEnabled = !bulbulSafeEnabled;
+    updateSafeToggleUI();
+    saveState();
+    announce(
+      bulbulSafeEnabled
+        ? "bulbul-safe protections enabled"
+        : "bulbul-safe disabled: raw unprotected bulbul v4 pro mode"
+    );
+  };
+  el("paperModeBtn").onclick = () => {
+    const on = document.body.classList.toggle("paper-pages");
+    el("paperModeBtn").setAttribute("aria-pressed", String(on));
+    saveState();
+    announce(on ? "Warm paper book pages enabled" : "Midnight indigo book pages enabled");
+  };
   el("contrastBtn").onclick = () => {
     const on = document.body.classList.toggle("high-contrast");
     el("contrastBtn").setAttribute("aria-pressed", String(on));
@@ -562,6 +719,37 @@ async function init() {
   el("narrateBtn").onclick = narrateChapter;
   el("studyAidBtn").onclick = generateStudyAid;
   el("micBtn").onclick = toggleMic;
+
+  const tabOrder = ["read", "doubt", "notes"];
+  tabOrder.forEach((name, idx) => {
+    const id = name === "read" ? "tabRead" : name === "doubt" ? "tabDoubt" : "tabNotes";
+    const tabBtn = el(id);
+    if (!tabBtn) return;
+    tabBtn.onclick = () => setActiveTab(name);
+    tabBtn.onkeydown = (e) => {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        const next = tabOrder[(idx + 1) % tabOrder.length];
+        setActiveTab(next);
+        el(next === "read" ? "tabRead" : next === "doubt" ? "tabDoubt" : "tabNotes").focus();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        const prev = tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length];
+        setActiveTab(prev);
+        el(prev === "read" ? "tabRead" : prev === "doubt" ? "tabDoubt" : "tabNotes").focus();
+      }
+    };
+  });
+
+  const displayMenu = el("displayMenu");
+  if (displayMenu) {
+    document.addEventListener("click", (e) => {
+      if (displayMenu.open && !displayMenu.contains(e.target)) displayMenu.open = false;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && displayMenu.open) displayMenu.open = false;
+    });
+  }
   el("askDoubtBtn").onclick = () => {
     const q = el("doubtInput").value.trim();
     if (q) submitDoubt({ question: q });
@@ -582,6 +770,7 @@ async function init() {
     } else if (e.key.toLowerCase() === "l") {
       playChunkAt(activeChunkIndex + 1);
     } else if (e.key.toLowerCase() === "m") {
+      setActiveTab("doubt");
       toggleMic();
     } else if (e.key.toLowerCase() === "h") {
       el("contrastBtn").click();
@@ -589,22 +778,34 @@ async function init() {
   });
 
   const modal = el("keyModal");
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (e) => {
+      const r = modal.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    modal.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e);
+    });
+    modal.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e)) modal.close();
+    });
+  }
   el("openKeyModal").onclick = () => {
     el("apiKeyInput").value = sessionStorage.getItem(STORAGE_KEY) || "";
-    modal.style.display = "flex";
-    el("apiKeyInput").focus();
+    modal.showModal();
   };
-  el("cancelKeyBtn").onclick = () => (modal.style.display = "none");
+  el("cancelKeyBtn").onclick = () => modal.close();
   el("saveKeyBtn").onclick = () => {
     const v = el("apiKeyInput").value.trim();
     if (v) sessionStorage.setItem(STORAGE_KEY, v);
     else sessionStorage.removeItem(STORAGE_KEY);
-    modal.style.display = "none";
+    modal.close();
     updateKeyUI();
   };
   el("clearKeyBtn").onclick = () => {
     sessionStorage.removeItem(STORAGE_KEY);
-    modal.style.display = "none";
+    modal.close();
     updateKeyUI();
   };
 
@@ -629,6 +830,10 @@ async function init() {
 
   el("sourceLang").onchange = saveState;
   el("targetLang").onchange = () => {
+    saveState();
+    loadVoices(el("targetLang").value, el("voiceSearch").value);
+  };
+  el("styleSelect").onchange = () => {
     saveState();
     loadVoices(el("targetLang").value, el("voiceSearch").value);
   };
