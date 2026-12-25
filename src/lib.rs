@@ -6,6 +6,15 @@
 //! chunking limits, emotion decay across long texts, and hard PCM clipping.
 
 pub mod chunker;
+pub mod client;
 pub mod sanitizer;
+pub mod sarvam;
 pub mod voices;
 pub mod wav;
+
+pub use chunker::{ChunkOptions, TextChunk, chunk_text};
+pub use client::{ApiMode, BulbulError, BulbulSafeClient, ChunkReport, ClientConfig, SpeakOptions, SpeakResult};
+pub use sanitizer::{SanitizeOptions, SanitizedText, sanitize_for_bulbul};
+pub use sarvam::{SarvamCompanionClient, TranscribeResult};
+pub use voices::{PRO_SPEAKERS, SUPPORTED_LANGUAGES, VoiceInfo, is_valid_pro_speaker, list_voices, recommended_reader};
+pub use wav::{ClippingReport, inspect_wav_clipping, stitch_wav_buffers};
