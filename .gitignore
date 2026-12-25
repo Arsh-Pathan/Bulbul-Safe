@@ -1,0 +1,10 @@
+/target
+Cargo.lock
+.env
+.env.local
+outputs/
+*.wav
+*.mp3
+*.log
+IDEAS_SHORTLIST.md
+pro-speakers-raw.txt
