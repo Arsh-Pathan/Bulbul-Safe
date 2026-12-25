@@ -1,0 +1,58 @@
+{
+  "version": "0.4.0",
+  "sanitize_cases": [
+    {
+      "id": "html_ssml_and_yawn",
+      "input": "<b>Hello</b> <break time='1s'/> [YAWN] (whispering) Secret [GIGGLE]!",
+      "must_contain": ["Hello", "<whisper>", "Secret", "[LAUGH]!"],
+      "must_not_contain": ["<b>", "</b>", "<break", "[YAWN]", "[GIGGLE]"]
+    },
+    {
+      "id": "escaped_html_safe",
+      "input": "Escaped &lt;b&gt;bold&lt;/b&gt; &#60;angry&#62;num&#60;/angry&#62; and if a<b and b>z with \u200c\u200d [sic].",
+      "must_contain": ["a<b and b>z", "\u200c", "\u200d", "[sic]"],
+      "must_not_contain": ["<b>", "</b>", "<angry>"]
+    },
+    {
+      "id": "english_rs_suffix_not_currency",
+      "input": "In recent years 2020 and authors 2024 had errors 500 for users 100.",
+      "must_contain": ["years 2020", "authors 2024", "errors 500", "users 100"],
+      "must_not_contain": ["rupees"]
+    },
+    {
+      "id": "indic_currency_date_otp",
+      "input": "<happy> Dr. Rao paid ₹1,25,000 on 14/08/2026! OTP 482910. </happy>",
+      "must_contain": ["<happy>", "Doctor Rao paid one lakh twenty-five thousand rupees on 14th August 2026", "OTP 4 8 2 9 1 0", "</happy>"],
+      "must_not_contain": ["₹", "rupeeson"]
+    },
+    {
+      "id": "closing_sound_tag_stripped",
+      "input": "<excited>Nice! [LAUGH][/LAUGH]</excited>",
+      "must_contain": ["<happy>", "[LAUGH]"],
+      "must_not_contain": ["[/LAUGH]", "<excited>"]
+    }
+  ],
+  "chunk_cases": [
+    {
+      "id": "hindi_danda_bound",
+      "text": "नमस्ते भारत। यह एक लंबा अध्याय है। नमस्ते भारत। यह एक लंबा अध्याय है। नमस्ते भारत। यह एक लंबा अध्याय है। नमस्ते भारत। यह एक लंबा अध्याय है। नमस्ते भारत। यह एक लंबा अध्याय है। नमस्ते भारत। यह एक लंबा अध्याय है।",
+      "max_chars": 120,
+      "min_chunks": 2
+    },
+    {
+      "id": "abbreviations_preserved",
+      "text": "Dr. Sharma measured 3.14 cm in Fig. 1. Next sentence here.",
+      "max_chars": 440,
+      "min_chunks": 1,
+      "max_chunks": 1
+    }
+  ],
+  "wer_cases": [
+    {
+      "reference": "<b>Exam Tip:</b> Water boils at 100 degrees.",
+      "hypothesis": "exam tip water boils at 100 degrees",
+      "expected_wer": 0.0,
+      "expected_cer": 0.0
+    }
+  ]
+}

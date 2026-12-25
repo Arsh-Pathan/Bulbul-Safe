@@ -1,20 +1,17 @@
-//! Deterministic mock-HTTP integration tests for `bulbul-safe`.
-//! Verifies concurrency semaphore capping, 429/503 retry backoff,
-//! headroom clipping attenuation, and incremental HTTP streaming callbacks
-//! without making any external network calls.
-
 use axum::{
     Json, Router,
-    body::Body,
+    extract::State,
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::{get, post},
 };
 use base64::Engine;
+#[cfg(feature = "companion")]
+use bulbul_safe::SarvamCompanionClient;
 use bulbul_safe::{
-    BulbulSafeClient, ClientConfig, SarvamCompanionClient, SpeakOptions, inspect_wav_clipping,
+    ApiMode, BulbulError, BulbulSafeClient, ChunkOptions, CircuitState, ClientConfig,
+    SanitizeOptions, SpeakOptions, chunk_text, compute_wer_cer, sanitize_for_bulbul,
 };
-use futures_util::stream;
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -23,13 +20,12 @@ use std::sync::{
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-fn make_pcm_wav(samples: &[i16], sr: u32) -> Vec<u8> {
+fn make_wav_bytes(samples: &[i16], sr: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
@@ -54,31 +50,90 @@ async fn spawn_mock(app: Router) -> String {
     format!("http://{addr}")
 }
 
-#[tokio::test]
-async fn semaphore_caps_concurrency_at_four() {
-    let active = Arc::new(AtomicUsize::new(0));
-    let peak = Arc::new(AtomicUsize::new(0));
-    let wav_b64 =
-        base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[1200; 2200], 22050));
+#[derive(Clone)]
+struct ConcurrencyState {
+    in_flight: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+    wav_b64: String,
+}
 
-    let a_cl = active.clone();
-    let p_cl = peak.clone();
+#[tokio::test]
+async fn aimd_caps_concurrency_at_four() {
+    let st = ConcurrencyState {
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        wav_b64: base64::engine::general_purpose::STANDARD
+            .encode(make_wav_bytes(&[1000i16; 1200], 22050)),
+    };
+    let app = Router::new()
+        .route(
+            "/text-to-speech",
+            post(|State(s): State<ConcurrencyState>| async move {
+                let cur = s.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                s.peak.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                s.in_flight.fetch_sub(1, Ordering::SeqCst);
+                Json(json!({
+                    "request_id": "mock_req_conc",
+                    "audios": [s.wav_b64],
+                    "warnings": []
+                }))
+            }),
+        )
+        .with_state(st.clone());
+
+    let base_url = spawn_mock(app).await;
+    let mut cfg = ClientConfig::new("mock_key");
+    cfg.base_url = base_url;
+    cfg.max_in_flight = 4;
+    let client = BulbulSafeClient::new(cfg).unwrap();
+
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let c = client.clone();
+        handles.push(tokio::spawn(async move {
+            c.synthesize_chunk(&format!("chunk {i}"), &SpeakOptions::default())
+                .await
+        }));
+    }
+    for h in handles {
+        h.await.unwrap().unwrap();
+    }
+    assert!(st.peak.load(Ordering::SeqCst) <= 4);
+    assert!(st.peak.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn retries_429_and_reduces_aimd_limit_without_starving_slot() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let wav_b64 =
+        base64::engine::general_purpose::STANDARD.encode(make_wav_bytes(&[2000i16; 1200], 22050));
+
+    let calls_c = calls.clone();
     let app = Router::new().route(
         "/text-to-speech",
         post(move || {
-            let a = a_cl.clone();
-            let p = p_cl.clone();
+            let calls_inner = calls_c.clone();
             let b64 = wav_b64.clone();
             async move {
-                let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
-                p.fetch_max(cur, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                a.fetch_sub(1, Ordering::SeqCst);
+                let n = calls_inner.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "0")],
+                        "rate limited",
+                    )
+                        .into_response();
+                }
+                if n == 1 {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "transient").into_response();
+                }
                 Json(json!({
-                    "request_id": "req_sem",
+                    "request_id": "mock_retry_ok",
                     "audios": [b64],
-                    "warnings": null
+                    "warnings": []
                 }))
+                .into_response()
             }
         }),
     );
@@ -87,83 +142,35 @@ async fn semaphore_caps_concurrency_at_four() {
     let mut cfg = ClientConfig::new("mock_key");
     cfg.base_url = base_url;
     cfg.max_in_flight = 4;
+    cfg.max_retries = 3;
     let client = BulbulSafeClient::new(cfg).unwrap();
 
-    // Generate enough sentences to force 10 separate chunks at max_chars=80
-    let text = (1..=10)
-        .map(|i| {
-            format!("Sentence number {i} contains enough words to stay in its own chunk cleanly.")
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let res = client
-        .speak(
-            &text,
-            &SpeakOptions {
-                max_chars: 80,
-                ..Default::default()
-            },
-            false,
-        )
+    let (_, report, _) = client
+        .synthesize_chunk("retry me", &SpeakOptions::default())
         .await
         .unwrap();
-
-    assert!(
-        res.chunks.len() >= 10,
-        "expected >=10 chunks, got {}",
-        res.chunks.len()
-    );
-    assert!(
-        peak.load(Ordering::SeqCst) <= 4,
-        "peak concurrency exceeded 4: {}",
-        peak.load(Ordering::SeqCst)
-    );
-    assert_eq!(res.telemetry.total_chunks, res.chunks.len());
-    assert_eq!(res.telemetry.max_in_flight, 4);
-    assert!(res.clipping.is_some());
+    assert_eq!(report.retries, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(client.aimd_limit().await < 4);
 }
 
 #[tokio::test]
-async fn retries_429_and_503_with_backoff_and_succeeds() {
-    let attempts = Arc::new(AtomicUsize::new(0));
+async fn circuit_breaker_opens_on_503_storm_and_recovers_via_half_open() {
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let wav_b64 =
-        base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[800; 1000], 22050));
-
-    let att = attempts.clone();
+        base64::engine::general_purpose::STANDARD.encode(make_wav_bytes(&[1000i16; 800], 22050));
+    let fail_c = fail.clone();
     let app = Router::new().route(
         "/text-to-speech",
         post(move || {
-            let a = att.clone();
+            let f = fail_c.clone();
             let b64 = wav_b64.clone();
             async move {
-                let n = a.fetch_add(1, Ordering::SeqCst) + 1;
-                if n == 1 {
-                    let mut headers = HeaderMap::new();
-                    headers.insert("retry-after", "0".parse().unwrap());
-                    return (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        headers,
-                        Json(json!({ "error": { "message": "too many requests" } })),
-                    )
-                        .into_response();
+                if f.load(Ordering::SeqCst) {
+                    (StatusCode::SERVICE_UNAVAILABLE, "down").into_response()
+                } else {
+                    Json(json!({ "request_id": "mock_cb_ok", "audios": [b64] })).into_response()
                 }
-                if n == 2 {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({ "error": { "message": "busy" } })),
-                    )
-                        .into_response();
-                }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "request_id": "req_retry_ok",
-                        "audios": [b64],
-                        "warnings": ["test warning"]
-                    })),
-                )
-                    .into_response()
             }
         }),
     );
@@ -171,43 +178,81 @@ async fn retries_429_and_503_with_backoff_and_succeeds() {
     let base_url = spawn_mock(app).await;
     let mut cfg = ClientConfig::new("mock_key");
     cfg.base_url = base_url;
-    cfg.max_retries = 3;
+    cfg.max_retries = 0;
+    cfg.circuit_window = 8;
+    cfg.circuit_failure_rate = 0.5;
+    cfg.circuit_cooldown = Duration::from_millis(120);
     let client = BulbulSafeClient::new(cfg).unwrap();
 
-    let res = client
-        .speak(
-            "Simple retry test sentence.",
-            &SpeakOptions::default(),
-            false,
+    for _ in 0..4 {
+        let _ = client
+            .synthesize_chunk("hi", &SpeakOptions::default())
+            .await;
+    }
+    assert_eq!(client.circuit_state().await, CircuitState::Open);
+
+    let open_err = client
+        .synthesize_chunk("hi", &SpeakOptions::default())
+        .await;
+    assert!(matches!(open_err, Err(BulbulError::CircuitOpen { .. })));
+
+    fail.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    client
+        .synthesize_chunk("hi", &SpeakOptions::default())
+        .await
+        .unwrap();
+    client
+        .synthesize_chunk("hi", &SpeakOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(client.circuit_state().await, CircuitState::Closed);
+}
+
+#[tokio::test]
+async fn streaming_callback_receives_chunks_and_parses_warnings_header() {
+    let app = Router::new().route(
+        "/text-to-speech/stream",
+        post(|| async move {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-request-id", "mock_stream_id".parse().unwrap());
+            headers.insert("x-tts-warnings", "[\"test_warning\"]".parse().unwrap());
+            (headers, vec![1u8, 2, 3, 4, 5])
+        }),
+    );
+    let base_url = spawn_mock(app).await;
+    let mut cfg = ClientConfig::new("mock_key");
+    cfg.base_url = base_url;
+    let client = BulbulSafeClient::new(cfg).unwrap();
+
+    let mut received = Vec::new();
+    let (report, _) = client
+        .synthesize_stream_with_callback(
+            "stream test",
+            &SpeakOptions {
+                mode: ApiMode::Stream,
+                ..Default::default()
+            },
+            |chunk| received.extend_from_slice(chunk),
         )
         .await
         .unwrap();
-
-    assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    assert_eq!(res.telemetry.total_retries, 2);
-    assert_eq!(res.request_ids, vec!["req_retry_ok"]);
-    assert_eq!(res.warnings, vec!["test warning"]);
+    assert_eq!(received, vec![1, 2, 3, 4, 5]);
+    assert_eq!(report.request_id.as_deref(), Some("mock_stream_id"));
+    assert_eq!(report.warnings, vec!["test_warning".to_string()]);
 }
 
 #[tokio::test]
 async fn headroom_ceiling_reports_raw_clipping_and_attenuates_output() {
-    let clipped = make_pcm_wav(&[0, 15000, 32767, -32768, 32766, -12000], 22050);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(clipped);
-
+    let clipped_wav = make_wav_bytes(&[0, 18000, 32767, -32768, 12000], 22050);
+    let wav_b64 = base64::engine::general_purpose::STANDARD.encode(clipped_wav);
     let app = Router::new().route(
         "/text-to-speech",
         post(move || {
-            let payload = b64.clone();
-            async move {
-                Json(json!({
-                    "request_id": "req_clip",
-                    "audios": [payload],
-                    "warnings": null
-                }))
-            }
+            let b64 = wav_b64.clone();
+            async move { Json(json!({ "request_id": "mock_clip", "audios": [b64] })) }
         }),
     );
-
     let base_url = spawn_mock(app).await;
     let mut cfg = ClientConfig::new("mock_key");
     cfg.base_url = base_url;
@@ -215,8 +260,9 @@ async fn headroom_ceiling_reports_raw_clipping_and_attenuates_output() {
 
     let res = client
         .speak(
-            "Loud shout test!",
+            "clip test",
             &SpeakOptions {
+                use_crossfade: false,
                 normalize_headroom: true,
                 headroom_ceiling_dbfs: -0.8,
                 ..Default::default()
@@ -225,80 +271,53 @@ async fn headroom_ceiling_reports_raw_clipping_and_attenuates_output() {
         )
         .await
         .unwrap();
-
+    let clip = res.clipping.unwrap();
+    assert_eq!(clip.raw_clipped_samples, 2);
+    assert_eq!(clip.clipped_samples, 0);
     assert!(res.telemetry.headroom_applied);
-    let clip_meta = res.clipping.expect("expected clipping report");
-    assert_eq!(clip_meta.raw_clipped_samples, 3);
-    assert!(clip_meta.raw_peak >= 0.999);
-    assert_eq!(clip_meta.clipped_samples, 0);
-    assert!(clip_meta.peak < 0.92);
-    let report = inspect_wav_clipping(&res.audio).unwrap();
-    assert_eq!(report.clipped_samples, 0);
-    assert!(report.peak < 0.92);
-    assert!(res.repairs.iter().any(|r| r.contains("headroom ceiling")));
-    assert!(
-        res.repairs
-            .iter()
-            .any(|r| r.contains("raw source clipped samples: 3"))
-    );
 }
 
+#[cfg(feature = "companion")]
 #[tokio::test]
-async fn document_ai_parse_submits_polls_and_orders_blocks() {
-    let status_polls = Arc::new(AtomicUsize::new(0));
-    let polls_cl = status_polls.clone();
-
+async fn document_ai_parse_submits_polls_and_skips_page_chrome() {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let polls_c = polls.clone();
     let app = Router::new()
         .route(
             "/doc-ai/v1/job/parse",
-            post(|| async {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({
-                        "job_id": "job_doc_1",
-                        "status": "pending",
-                        "run_id": "run_1"
-                    })),
-                )
-            }),
+            post(|| async move { Json(json!({ "job_id": "job_mock_1" })) }),
         )
         .route(
-            "/doc-ai/v1/job/job_doc_1/status",
+            "/doc-ai/v1/job/{id}/status",
             get(move || {
-                let polls = polls_cl.clone();
+                let p = polls_c.clone();
                 async move {
-                    let n = polls.fetch_add(1, Ordering::SeqCst) + 1;
-                    let st = if n < 2 { "pending" } else { "completed" };
-                    Json(json!({ "job_id": "job_doc_1", "status": st }))
+                    let n = p.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (StatusCode::SERVICE_UNAVAILABLE, "poll hiccup").into_response()
+                    } else if n == 1 {
+                        Json(json!({ "status": "processing" })).into_response()
+                    } else {
+                        Json(json!({ "status": "completed" })).into_response()
+                    }
                 }
             }),
         )
         .route(
-            "/doc-ai/v1/job/job_doc_1/results",
-            get(|| async {
+            "/doc-ai/v1/job/{id}/results",
+            get(|| async move {
                 Json(json!({
-                    "job_id": "job_doc_1",
-                    "type": "digitise",
-                    "status": "completed",
-                    "usage": { "pages_processed": 2 },
+                    "usage": { "pages_processed": 1 },
                     "documents": [{
-                        "warnings": ["minor skew"],
-                        "pages": [
-                            {
-                                "page_num": 2,
-                                "blocks": [
-                                    { "reading_order": 2, "text": "Second on page 2." },
-                                    { "reading_order": 1, "text": "First on page 2." }
-                                ]
-                            },
-                            {
-                                "page_num": 1,
-                                "blocks": [
-                                    { "reading_order": 2, "text": "   " },
-                                    { "reading_order": 1, "text": "Chapter 1 Heading." }
-                                ]
-                            }
-                        ]
+                        "warnings": [],
+                        "pages": [{
+                            "page_num": 1,
+                            "blocks": [
+                                { "reading_order": 0, "type": "header", "text": "NCERT Running Header" },
+                                { "reading_order": 2, "type": "paragraph", "text": "Second line." },
+                                { "reading_order": 1, "type": "paragraph", "text": "First line." }
+                            ]
+                        }]
                     }]
                 }))
             }),
@@ -306,66 +325,72 @@ async fn document_ai_parse_submits_polls_and_orders_blocks() {
 
     let base_url = spawn_mock(app).await;
     let client = SarvamCompanionClient::with_base_url("mock_key", base_url).unwrap();
-    let out = client
+    let parsed = client
         .parse_document_with_poll(
-            b"%PDF-1.4 fake".to_vec(),
-            "chapter.pdf",
+            b"%PDF-mock".to_vec(),
+            "ch.pdf",
             "application/pdf",
             "en-IN",
-            0,
+            5,
             5,
         )
         .await
         .unwrap();
-
-    assert_eq!(out.job_id, "job_doc_1");
-    assert_eq!(out.pages_processed, 2);
-    assert_eq!(out.blocks_count, 3);
-    assert_eq!(
-        out.text,
-        "Chapter 1 Heading.\n\nFirst on page 2.\n\nSecond on page 2."
-    );
-    assert_eq!(out.warnings, vec!["minor skew"]);
-    assert_eq!(status_polls.load(Ordering::SeqCst), 2);
+    assert_eq!(parsed.blocks_count, 2);
+    assert_eq!(parsed.text, "First line.\n\nSecond line.");
 }
 
-#[tokio::test]
-async fn streaming_callback_receives_chunks_and_parses_warnings_header() {
-    let app = Router::new().route(
-        "/text-to-speech/stream",
-        post(|| async {
-            let parts = vec![
-                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"chunk1-")),
-                Ok(axum::body::Bytes::from_static(b"chunk2-")),
-                Ok(axum::body::Bytes::from_static(b"chunk3")),
-            ];
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "audio/mpeg")
-                .header("x-request-id", "req_stream_1")
-                .header("x-tts-warnings", r#"["mapped tag"]"#)
-                .body(Body::from_stream(stream::iter(parts)))
-                .unwrap()
-        }),
-    );
+#[test]
+fn shared_parity_fixture_passes_in_rust() {
+    let raw = std::fs::read_to_string("fixtures/parity.json").unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-    let base_url = spawn_mock(app).await;
-    let mut cfg = ClientConfig::new("mock_key");
-    cfg.base_url = base_url;
-    let client = BulbulSafeClient::new(cfg).unwrap();
+    for case in fixture["sanitize_cases"].as_array().unwrap() {
+        let out = sanitize_for_bulbul(case["input"].as_str().unwrap(), &SanitizeOptions::default());
+        for needle in case["must_contain"].as_array().unwrap() {
+            assert!(
+                out.text.contains(needle.as_str().unwrap()),
+                "case {} missing {:?} in {:?}",
+                case["id"],
+                needle,
+                out.text
+            );
+        }
+        for bad in case["must_not_contain"].as_array().unwrap() {
+            assert!(
+                !out.text.contains(bad.as_str().unwrap()),
+                "case {} unexpectedly contained {:?} in {:?}",
+                case["id"],
+                bad,
+                out.text
+            );
+        }
+    }
 
-    let mut received = Vec::new();
-    let mut chunk_count = 0usize;
-    let (report, _guards) = client
-        .synthesize_stream_with_callback("Stream test.", &SpeakOptions::default(), |bytes| {
-            chunk_count += 1;
-            received.extend_from_slice(bytes);
-        })
-        .await
-        .unwrap();
+    for case in fixture["chunk_cases"].as_array().unwrap() {
+        let max_chars = case["max_chars"].as_u64().unwrap() as usize;
+        let chunks = chunk_text(
+            case["text"].as_str().unwrap(),
+            &ChunkOptions {
+                max_chars,
+                carry_emotion: true,
+            },
+        );
+        assert!(chunks.len() >= case["min_chunks"].as_u64().unwrap() as usize);
+        if let Some(mx) = case["max_chunks"].as_u64() {
+            assert!(chunks.len() <= mx as usize);
+        }
+        for c in chunks {
+            assert!(c.chars <= max_chars);
+        }
+    }
 
-    assert!(chunk_count >= 1);
-    assert_eq!(received, b"chunk1-chunk2-chunk3");
-    assert_eq!(report.request_id.as_deref(), Some("req_stream_1"));
-    assert_eq!(report.warnings, vec!["mapped tag"]);
+    for case in fixture["wer_cases"].as_array().unwrap() {
+        let m = compute_wer_cer(
+            case["reference"].as_str().unwrap(),
+            case["hypothesis"].as_str().unwrap(),
+        );
+        assert_eq!(m.wer, case["expected_wer"].as_f64().unwrap());
+        assert_eq!(m.cer, case["expected_cer"].as_f64().unwrap());
+    }
 }

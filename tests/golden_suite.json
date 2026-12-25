@@ -1,0 +1,139 @@
+{
+  "name": "bulbul-v4-pro-golden",
+  "version": "0.4.0",
+  "cases": [
+    {
+      "id": "en_html_entity_and_yawn",
+      "category": "safety",
+      "lang": "en-IN",
+      "speaker": "aparna_en_companion",
+      "text": "<b>Exam Tip:</b> Water boils at 100&deg;C. [YAWN]",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "en_escaped_html_and_math",
+      "category": "safety",
+      "lang": "en-IN",
+      "speaker": "shubh_en_audiobook",
+      "text": "Escaped &lt;b&gt;tag&lt;/b&gt; stays safe; note x^2 + y^2 >= 10.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "en_indian_currency_and_date",
+      "category": "indic_tn",
+      "lang": "en-IN",
+      "speaker": "shubh_en_audiobook",
+      "text": "Dr. Rao deposited ₹1,25,000.50 on 14/08/2026. OTP 482910.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "hi_hinglish_startup",
+      "category": "code_mix",
+      "lang": "hi-IN",
+      "speaker": "ishita_enhi_companion",
+      "text": "हमारा voice-first assistant आज का मंडी भाव बताता है और Hinglish में summary सुनाता है।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "hi_long_danda_chunking",
+      "category": "chunking",
+      "lang": "hi-IN",
+      "speaker": "shruti_hi_edtech",
+      "text": "जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें बज रही थीं। डिब्बे की मद्धम रोशनी में दादाजी ने अपना पुराना पीतल का रेडियो खोला। बाहर काली पहाड़ियों के बीच जब बिजली चमकी, तो गीली मिट्टी की खुशबू पूरे डिब्बे में फैल गई।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "as_auto_route_bn",
+      "category": "routing",
+      "lang": "as-IN",
+      "speaker": "kangkana_as_conversational",
+      "text": "নমস্কাৰ! মই দৃষ্টিবুক ৰিডাৰ। আজিৰ অধ্যায় শুনিবলৈ সাজু নে?",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "gu_native_reader",
+      "category": "multilingual",
+      "lang": "gu-IN",
+      "speaker": "pooja_gu_conversational",
+      "text": "નમસ્તે! હું દૃષ્ટિબુક રીડર છું. આજનો પાઠ સાંભળવા તૈયાર છો?",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.30,
+      "max_cer": 0.18
+    },
+    {
+      "id": "ta_native_reader",
+      "category": "multilingual",
+      "lang": "ta-IN",
+      "speaker": "gokul_ta_narration",
+      "text": "வணக்கம். இன்று நாம் அறிவியல் பாடத்தை தெளிவாக கேட்கப் போகிறோம்.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "te_native_reader",
+      "category": "multilingual",
+      "lang": "te-IN",
+      "speaker": "kavitha_te_narration",
+      "text": "నమస్కారం. ఈ రోజు మనం కొత్త అధ్యాయాన్ని స్పష్టంగా విందాం.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "mr_native_reader",
+      "category": "multilingual",
+      "lang": "mr-IN",
+      "speaker": "mrunal_mr_narration",
+      "text": "नमस्कार. आज आपण गणितातील एक महत्त्वाचे सूत्र सोप्या भाषेत शिकूया.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.30,
+      "max_cer": 0.18
+    },
+    {
+      "id": "en_shout_loudness_guard",
+      "category": "acoustic",
+      "lang": "en-IN",
+      "speaker": "shubh_en_audiobook",
+      "text": "<shout>Stop right there and check the peak meter!</shout>",
+      "pace": 1.0,
+      "loudness": 2.5,
+      "max_wer": 0.25,
+      "max_cer": 0.15
+    },
+    {
+      "id": "en_whisper_spectral_check",
+      "category": "acoustic",
+      "lang": "en-IN",
+      "speaker": "aparna_en_companion",
+      "text": "<whisper>Keep your voice soft inside the reading room.</whisper>",
+      "pace": 0.95,
+      "loudness": 1.0,
+      "max_wer": 0.25,
+      "max_cer": 0.15,
+      "expect_hf_ratio_above": 0.05
+    }
+  ]
+}
