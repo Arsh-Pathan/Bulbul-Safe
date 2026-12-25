@@ -44,6 +44,83 @@ let micChunks = [];
 let lastNarration = null;
 let lastStudyAid = null;
 let bulbulSafeEnabled = true;
+let currentStyleText = "";
+let loadTimer = null;
+
+const LANG_TAG_NAMES = {
+  hi: "Hindi",
+  en: "English",
+  enhi: "Hinglish",
+  mr: "Marathi",
+  ta: "Tamil",
+  te: "Telugu",
+  kn: "Kannada",
+  bn: "Bengali",
+  gu: "Gujarati",
+  pa: "Punjabi",
+  as: "Assamese",
+};
+
+function titleCase(s) {
+  return String(s || "")
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function prettyVoice(v, recommended) {
+  const lang = LANG_TAG_NAMES[v.lang_tag] || v.lang_tag;
+  return `${titleCase(v.name)} · ${titleCase(v.style)} · ${lang}${recommended ? "  (recommended)" : ""}`;
+}
+
+function currentStyleLabel() {
+  const v = el("styleSelect").value;
+  return v === "hinglish" ? "Everyday Hinglish" : v === "colloquial" ? "Casual Spoken" : "Formal";
+}
+
+function startLoading(styleLabel) {
+  setActiveTab("read");
+  const exportsBar = el("readExports");
+  if (exportsBar) exportsBar.style.display = "none";
+  const translating = el("translateCheck").checked && el("sourceLang").value !== el("targetLang").value;
+  const steps = bulbulSafeEnabled
+    ? [
+        "Cleaning text and formulas",
+        translating ? `Translating to ${styleLabel}` : null,
+        "Narrating with bulbul:v4-pro",
+        "Stitching and checking audio",
+      ].filter(Boolean)
+    : ["Sending raw text to bulbul:v4-pro"];
+  el("playerArea").className = "empty-box book-empty is-loading";
+  el("playerArea").innerHTML = `
+    <p class="book-empty-title">Preparing your chapter</p>
+    <ol class="load-steps">${steps.map((s, i) => `<li${i === 0 ? ' class="active"' : ""}>${escapeHtml(s)}</li>`).join("")}</ol>
+    <div class="load-bar" aria-hidden="true"><span></span></div>
+  `;
+  let idx = 0;
+  clearInterval(loadTimer);
+  loadTimer = setInterval(() => {
+    const items = el("playerArea").querySelectorAll(".load-steps li");
+    if (!items.length || idx >= items.length - 1) return;
+    items[idx].className = "done";
+    idx += 1;
+    items[idx].className = "active";
+  }, 2600);
+}
+
+function stopLoading() {
+  clearInterval(loadTimer);
+  loadTimer = null;
+}
+
+function showReaderError(msg) {
+  el("playerArea").className = "empty-box book-empty";
+  el("playerArea").innerHTML = `
+    <p class="book-empty-title">Could not prepare this chapter</p>
+    <p class="empty-copy">${escapeHtml(msg)}</p>
+  `;
+}
 
 function setActiveTab(name) {
   const map = {
@@ -191,7 +268,8 @@ async function loadVoices(preferredLang, query = "") {
   allVoices.forEach((v) => {
     const opt = document.createElement("option");
     opt.value = v.id;
-    opt.textContent = `${v.id} (${v.lang_tag} · ${v.style})`;
+    opt.textContent = prettyVoice(v, rec && v.id === rec);
+    opt.title = v.id;
     if (rec && v.id === rec) opt.selected = true;
     sel.appendChild(opt);
   });
@@ -244,7 +322,9 @@ function playChunkAt(index) {
   }
   const folio = el("activePageFolio");
   const textEl = el("activePageText");
-  if (folio) folio.textContent = `PAGE ${clamped + 1} OF ${activeChunks.length} · ${ch.chars} CHARS`;
+  if (folio) folio.textContent = `PAGE ${clamped + 1} OF ${activeChunks.length} · ${currentStyleText}`;
+  const fill = el("pageProgressFill");
+  if (fill) fill.style.width = `${((clamped + 1) / activeChunks.length) * 100}%`;
   if (textEl) textEl.textContent = ch.text;
 
   document.querySelectorAll(".chunk-btn").forEach((b, i) => {
@@ -266,12 +346,12 @@ function exportOfflineStudyPack() {
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
   <title>DrishtiBook Offline Study Pack</title>
   <style>
-    body{font-family:"Plus Jakarta Sans",system-ui,sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.6;background:#141942;color:#f8f9fe}
-    h1,h2{color:#f7b24a}
+    body{font-family:"Plus Jakarta Sans",system-ui,sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.6;background:#fcfcfc;color:#1f1f1f}
+    h1,h2{color:#212191}
     audio{width:100%;margin:12px 0}
-    .card{background:#161a3d;border:1.5px solid #3b4382;border-radius:14px;padding:18px;margin:16px 0;box-shadow:5px 5px 0 #f4efe6}
-    details{border-top:1px solid #3b4382;padding:8px 0}
-    summary{cursor:pointer;font-weight:700}
+    .card{background:#ffffff;border:1px solid #e6e6e6;border-radius:16px;padding:18px;margin:16px 0;box-shadow:0 0 28px rgba(0,0,0,0.045)}
+    details{border-top:1px solid #f0f0f0;padding:8px 0}
+    summary{cursor:pointer;font-weight:600}
   </style>
 </head>
 <body>
@@ -332,6 +412,7 @@ async function narrateChapter() {
   const btn = el("narrateBtn");
   const status = el("narrateStatus");
   btn.disabled = true;
+  startLoading(currentStyleLabel());
   status.textContent = bulbulSafeEnabled
     ? "Sanitizing, chunking & narrating via bulbul-safe (Rust)..."
     : "Sending RAW unprotected request directly to bulbul:v4-pro...";
@@ -362,6 +443,8 @@ async function narrateChapter() {
     if (!data.ok) {
       status.textContent = `Error: ${data.error}`;
       announce(`Error: ${data.error}`);
+      stopLoading();
+      showReaderError(data.error);
       if (data.bulbul_safe === false) {
         updateNotesBadge("!");
         setActiveTab("notes");
@@ -386,6 +469,7 @@ async function narrateChapter() {
       return;
     }
 
+    stopLoading();
     lastNarration = data;
     const exportsBar = el("readExports");
     if (exportsBar) exportsBar.style.display = "flex";
@@ -408,6 +492,7 @@ async function narrateChapter() {
         : el("styleSelect").value === "colloquial"
           ? "Casual Spoken"
           : "Formal";
+    currentStyleText = styleLabel;
     el("playerArea").className = "audio-box";
     el("playerArea").innerHTML = `
       <div class="book-prose" aria-live="polite">
@@ -416,6 +501,7 @@ async function narrateChapter() {
           <span class="pill ${data.bulbul_safe === false ? "err" : "ok"}">${clip ? `${clip.duration_sec}s · clipped ${clip.clipped_samples}` : `${data.total_ms} ms`}</span>
         </div>
         <p id="activePageText" class="book-prose-text">${escapeHtml(firstChunk.text)}</p>
+        <div class="page-progress" aria-hidden="true"><span id="pageProgressFill" style="width:${100 / Math.max(1, activeChunks.length)}%"></span></div>
       </div>
       <audio id="masterAudio" controls autoplay src="${masterUrl}"></audio>
       <div class="page-turn-bar">
@@ -498,8 +584,11 @@ async function narrateChapter() {
     status.textContent = `Ready in ${data.total_ms} ms`;
     announce(`Audio ready. ${data.chunks.length} sections generated.`);
   } catch (err) {
+    stopLoading();
+    showReaderError(`Network error: ${err.message}`);
     status.textContent = `Network error: ${err.message}`;
   } finally {
+    stopLoading();
     btn.disabled = false;
   }
 }
@@ -702,7 +791,7 @@ async function init() {
     const on = document.body.classList.toggle("paper-pages");
     el("paperModeBtn").setAttribute("aria-pressed", String(on));
     saveState();
-    announce(on ? "Warm paper book pages enabled" : "Midnight indigo book pages enabled");
+    announce(on ? "Warm paper book pages enabled" : "Sarvam light book pages enabled");
   };
   el("contrastBtn").onclick = () => {
     const on = document.body.classList.toggle("high-contrast");
@@ -740,6 +829,13 @@ async function init() {
       }
     };
   });
+
+  const topbar = el("siteTopbar");
+  if (topbar) {
+    const onScroll = () => topbar.classList.toggle("is-scrolled", window.scrollY > 12);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+  }
 
   const displayMenu = el("displayMenu");
   if (displayMenu) {
@@ -821,7 +917,8 @@ async function init() {
     languages.forEach((l) => {
       const opt = document.createElement("option");
       opt.value = l.code;
-      opt.textContent = `${l.name} — ${l.native} (${l.code})${l.native_pro_voices ? "" : " *"}`;
+      const base = l.code === "en-IN" ? "English" : `${l.name} · ${l.native}`;
+      opt.textContent = `${base}${l.native_pro_voices ? "" : " (shared voice)"}`;
       if (id === "sourceLang" && l.code === initSrc) opt.selected = true;
       if (id === "targetLang" && l.code === initTgt) opt.selected = true;
       sel.appendChild(opt);

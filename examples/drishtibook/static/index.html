@@ -10,17 +10,35 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Serif+Devanagari:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=0.3.1" />
+    <link rel="stylesheet" href="/styles.css?v=0.4.0" />
   </head>
   <body>
     <a href="#mainContent" class="skip-link">Skip to reader</a>
+    <div class="sarvam-aura" aria-hidden="true"></div>
 
-    <header class="topbar">
+    <div class="sarvam-ticker" role="note" aria-label="Powered by Sarvam AI">
+      <svg class="ticker-star" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" fill="#a7c0f1" />
+      </svg>
+      <svg class="ticker-star" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1L9.8 6.2L15 8L9.8 9.8L8 15L6.2 9.8L1 8L6.2 6.2L8 1Z" fill="#4250d5" />
+      </svg>
+      <span class="ticker-text">
+        Built with <strong>bulbul-safe</strong> (Rust) · bulbul:v4-pro · mayura:v1 · sarvam-105b · saaras:v3
+      </span>
+      <svg class="ticker-star" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1L9.8 6.2L15 8L9.8 9.8L8 15L6.2 9.8L1 8L6.2 6.2L8 1Z" fill="#4250d5" />
+      </svg>
+      <svg class="ticker-star" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1L9.6 6.4L15 8L9.6 9.6L8 15L6.4 9.6L1 8L6.4 6.4L8 1Z" fill="#a7c0f1" />
+      </svg>
+    </div>
+
+    <header class="topbar" id="siteTopbar">
       <div class="brand">
-        <span class="wordmark-pip" aria-hidden="true"></span>
         <span class="wordmark-main">sarvam</span>
-        <span class="wordmark-sep" aria-hidden="true">·</span>
-        <h1 class="wordmark-title">DrishtiBook</h1>
+        <span class="wordmark-sep" aria-hidden="true">/</span>
+        <span class="wordmark-title">DrishtiBook</span>
       </div>
 
       <div class="topbar-actions" role="toolbar" aria-label="Reader controls">
@@ -71,12 +89,30 @@
           </div>
         </details>
 
-        <button id="openKeyModal" class="btn btn-secondary btn-compact key-btn" type="button">
+        <button id="openKeyModal" class="btn btn-dark-pill btn-compact key-btn" type="button">
           <span id="keyStatus" class="key-dot missing" aria-live="polite">Checking...</span>
           <span class="key-btn-label">API Key</span>
         </button>
       </div>
     </header>
+
+    <section class="sarvam-hero-strip" aria-label="DrishtiBook overview">
+      <svg class="hero-motif" width="104" height="24" viewBox="0 0 104 24" fill="none" aria-hidden="true">
+        <path d="M4 20H40C44 20 46 16 44 12C42 8 36 8 35 12C34 15 37 17 39.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
+        <path d="M36 20C30 20 26 16 25 10C29 11 32 14 33 18" fill="#ffffff" fill-opacity="0.82" />
+        <path d="M27 20C21 19 18 16 17 12C21 13 24 15.5 25 19" fill="#ffffff" fill-opacity="0.7" />
+        <path d="M100 20H64C60 20 58 16 60 12C62 8 68 8 69 12C70 15 67 17 64.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
+        <path d="M68 20C74 20 78 16 79 10C75 11 72 14 71 18" fill="#ffffff" fill-opacity="0.82" />
+        <path d="M77 20C83 19 86 16 87 12C83 13 80 15.5 79 19" fill="#ffffff" fill-opacity="0.7" />
+        <circle cx="52" cy="14" r="2.2" fill="#ffffff" fill-opacity="0.92" />
+      </svg>
+      <div class="hero-eyebrow">
+        <span class="eyebrow-rule" aria-hidden="true"></span>
+        <span>India's Accessible Book Reader</span>
+        <span class="eyebrow-rule" aria-hidden="true"></span>
+      </div>
+      <h1 class="hero-headline">Read &amp; listen in every Indian voice</h1>
+    </section>
 
     <div id="ariaLive" class="sr-only" role="status" aria-live="polite"></div>
 
@@ -190,10 +226,12 @@
           </div>
 
           <div id="playerArea" class="empty-box book-empty">
-            <p class="book-empty-title">Ready to read</p>
-            <p class="empty-copy">
-              Choose a sample or paste your text on the left, then click <strong>Listen to Chapter →</strong>. Your chapter opens here as clean, easy-to-read pages with audio.
-            </p>
+            <p class="book-empty-title">Ready when you are</p>
+            <ol class="start-steps">
+              <li><strong>Pick a chapter</strong><span>Choose a sample above or paste your own text.</span></li>
+              <li><strong>Choose how it sounds</strong><span>Set the language, style, and voice on the left.</span></li>
+              <li><strong>Press Listen</strong><span>Read along page by page while it plays.</span></li>
+            </ol>
           </div>
         </div>
 
@@ -236,9 +274,14 @@
       </section>
     </main>
 
+    <footer class="sarvam-footer">
+      <div class="footer-brand">sarvam · bulbul-safe</div>
+      <div class="footer-meta">224 Verified bulbul:v4-pro Voices · 11 Indian Languages · Rust + Axum</div>
+    </footer>
+
     <!-- Native Accessible API Key Dialog -->
     <dialog id="keyModal" class="sarvam-dialog" closedby="any" aria-labelledby="keyModalTitle">
-      <h1 id="keyModalTitle">Sarvam API Key</h1>
+      <h2 id="keyModalTitle">Sarvam API Key</h2>
       <p class="muted" style="margin:6px 0 14px;">
         Stored in browser <code>sessionStorage</code> only, or configured on the server via <code>SARVAM_API_KEY</code>.
       </p>
@@ -251,6 +294,6 @@
       </div>
     </dialog>
 
-    <script src="/app.js?v=0.3.1"></script>
+    <script src="/app.js?v=0.4.0"></script>
   </body>
 </html>
