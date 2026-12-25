@@ -130,6 +130,14 @@ impl SarvamCompanionClient {
                     return Err(BulbulError::Api { status, message });
                 }
                 let parsed: TranslateRes = res.json().await?;
+                if parsed.translated_text.contains("assuming the subject is female")
+                    || parsed.translated_text.contains("'title': 'Female'")
+                {
+                    return Err(BulbulError::Api {
+                        status: 502,
+                        message: "sarvam-translate returned malformed schema output".to_string(),
+                    });
+                }
                 para_out.push(parsed.translated_text);
             }
             translated_parts.push(para_out.join(" "));

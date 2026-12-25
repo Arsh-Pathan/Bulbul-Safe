@@ -15,6 +15,7 @@ pub mod wav;
 pub use chunker::{ChunkOptions, TextChunk, chunk_text};
 pub use client::{
     ApiMode, BulbulError, BulbulSafeClient, ChunkReport, ClientConfig, SpeakOptions, SpeakResult,
+    TelemetrySummary,
 };
 pub use sanitizer::{SanitizeOptions, SanitizedText, sanitize_for_bulbul, strip_bulbul_tags};
 pub use sarvam::{SarvamCompanionClient, TranscribeResult};

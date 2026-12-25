@@ -8,11 +8,14 @@
 use crate::chunker::{ChunkOptions, chunk_text};
 use crate::sanitizer::{SanitizeOptions, sanitize_for_bulbul};
 use crate::voices::{is_valid_pro_speaker, recommended_reader};
-use crate::wav::{ClippingReport, WavError, inspect_wav_clipping, stitch_wav_buffers};
+use crate::wav::{
+    ClippingReport, WavError, apply_headroom_ceiling, inspect_wav_clipping, stitch_wav_buffers,
+};
 use base64::Engine;
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::Semaphore;
@@ -94,10 +97,14 @@ pub struct SpeakOptions {
     pub speech_sample_rate: u32,
     pub output_audio_codec: String,
     pub output_audio_bitrate: Option<String>,
+    pub dict_id: Option<String>,
     pub pause_sec: f64,
     pub max_chars: usize,
     pub sanitize: SanitizeOptions,
     pub carry_emotion: bool,
+    /// Attenuate stitched WAV peaks exceeding `headroom_ceiling_dbfs` to avoid hard clipping.
+    pub normalize_headroom: bool,
+    pub headroom_ceiling_dbfs: f64,
 }
 
 impl Default for SpeakOptions {
@@ -113,10 +120,13 @@ impl Default for SpeakOptions {
             speech_sample_rate: 22050,
             output_audio_codec: "wav".to_string(),
             output_audio_bitrate: None,
+            dict_id: None,
             pause_sec: 0.25,
             max_chars: 440,
             sanitize: SanitizeOptions::default(),
             carry_emotion: true,
+            normalize_headroom: true,
+            headroom_ceiling_dbfs: -0.8,
         }
     }
 }
@@ -134,6 +144,8 @@ pub struct TtsPayload {
     pub output_audio_codec: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_audio_bitrate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dict_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +171,16 @@ pub struct ChunkReport {
     pub audio_base64: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct TelemetrySummary {
+    pub total_chars: usize,
+    pub total_chunks: usize,
+    pub total_retries: usize,
+    pub max_in_flight: usize,
+    pub avg_chunk_ms: u64,
+    pub headroom_applied: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SpeakResult {
     pub audio: Vec<u8>,
@@ -168,8 +190,14 @@ pub struct SpeakResult {
     pub warnings: Vec<String>,
     pub request_ids: Vec<String>,
     pub clipping: Option<ClippingReport>,
+    pub telemetry: TelemetrySummary,
     pub total_ms: u64,
     pub chunks: Vec<ChunkReport>,
+}
+
+fn re_dict_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^p_[A-Za-z0-9]{4,}$").unwrap())
 }
 
 #[derive(Deserialize)]
@@ -271,6 +299,19 @@ impl BulbulSafeClient {
             loudness = self.config.max_safe_loudness;
         }
 
+        let dict_id = opts.dict_id.as_deref().map(str::trim).and_then(|d| {
+            if d.is_empty() {
+                None
+            } else if re_dict_id().is_match(d) {
+                Some(d.to_string())
+            } else {
+                guards.push(format!(
+                    "Dropped malformed dict_id '{d}' (must match ^p_[A-Za-z0-9]{{4,}}$; prevents 404/500)"
+                ));
+                None
+            }
+        });
+
         let payload = TtsPayload {
             text: text.to_string(),
             language_code,
@@ -286,6 +327,7 @@ impl BulbulSafeClient {
             } else {
                 None
             },
+            dict_id,
         };
 
         PreparedRequest {
@@ -431,8 +473,127 @@ impl BulbulSafeClient {
         })
     }
 
+    /// Stream a single chunk via HTTP streaming, invoking `on_chunk` as binary bytes arrive.
+    pub async fn synthesize_stream_with_callback<F>(
+        &self,
+        text: &str,
+        opts: &SpeakOptions,
+        mut on_chunk: F,
+    ) -> Result<(ChunkReport, Vec<String>), BulbulError>
+    where
+        F: FnMut(&[u8]),
+    {
+        if self.config.api_key.is_empty() {
+            return Err(BulbulError::MissingApiKey);
+        }
+        let mut stream_opts = opts.clone();
+        stream_opts.mode = ApiMode::Stream;
+        let prepared = self.prepare_request(text, &stream_opts);
+        let url = format!("{}/text-to-speech/stream", self.config.base_url);
+
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .expect("semaphore never closed");
+
+        for attempt in 0..=self.config.max_retries {
+            let t0 = Instant::now();
+            let resp = self
+                .http
+                .post(&url)
+                .header("api-subscription-key", &self.config.api_key)
+                .json(&prepared.payload)
+                .send()
+                .await;
+
+            let resp = match resp {
+                Ok(r) => r,
+                Err(err)
+                    if attempt < self.config.max_retries
+                        && (err.is_timeout() || err.is_connect()) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(750 * (1u64 << attempt))).await;
+                    continue;
+                }
+                Err(err) => return Err(BulbulError::Http(err)),
+            };
+
+            let status = resp.status().as_u16();
+            let headers_ms = t0.elapsed().as_millis() as u64;
+
+            if matches!(status, 429 | 503 | 504) && attempt < self.config.max_retries {
+                let wait_ms = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .map(|secs| secs * 1000)
+                    .unwrap_or_else(|| 750 * (1u64 << attempt));
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+
+            if !resp.status().is_success() {
+                let raw = resp.text().await.unwrap_or_default();
+                let message = serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("error")
+                            .and_then(|e| e.get("message"))
+                            .and_then(|m| m.as_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| raw.chars().take(260).collect());
+                return Err(BulbulError::Api { status, message });
+            }
+
+            let request_id = resp
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let warnings: Vec<String> = resp
+                .headers()
+                .get("x-tts-warnings")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+
+            let mut stream = resp.bytes_stream();
+            let mut first_chunk_ms: Option<u64> = None;
+            while let Some(part) = stream.next().await {
+                let bytes = part?;
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(t0.elapsed().as_millis() as u64);
+                }
+                on_chunk(&bytes);
+            }
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            let report = ChunkReport {
+                index: 0,
+                text: prepared.payload.text.clone(),
+                chars: prepared.payload.text.chars().count(),
+                emotion: "neutral".to_string(),
+                headers_ms,
+                first_chunk_ms: first_chunk_ms.unwrap_or(headers_ms),
+                latency_ms,
+                request_id,
+                warnings,
+                retries: attempt,
+                audio_base64: None,
+            };
+            return Ok((report, prepared.guards));
+        }
+
+        Err(BulbulError::Api {
+            status: 503,
+            message: "exhausted retries".to_string(),
+        })
+    }
+
     /// High-level narration pipeline for long chapters or books:
-    /// sanitize -> Unicode chunk (<500 chars) -> semaphore-bounded parallel TTS -> stitch WAV -> clip audit.
+    /// sanitize -> Unicode chunk (<500 chars) -> semaphore-bounded parallel TTS -> stitch WAV -> headroom limit -> clip audit.
     pub async fn speak(
         &self,
         long_text: &str,
@@ -441,7 +602,7 @@ impl BulbulSafeClient {
     ) -> Result<SpeakResult, BulbulError> {
         let t0 = Instant::now();
         let sanitized = sanitize_for_bulbul(long_text, &opts.sanitize);
-        if sanitized.text.is_empty() {
+        if sanitized.text.is_empty() || !sanitized.has_speakable_text {
             return Err(BulbulError::EmptyText);
         }
 
@@ -496,16 +657,47 @@ impl BulbulSafeClient {
         }
 
         let codec = chunk_opts.output_audio_codec.to_lowercase();
-        let audio = if codec == "wav" {
+        let mut audio = if codec == "wav" {
             stitch_wav_buffers(&audio_parts, chunk_opts.pause_sec)?
         } else {
             audio_parts.into_iter().flatten().collect()
         };
 
+        let mut headroom_applied = false;
+        if codec == "wav" && chunk_opts.normalize_headroom {
+            let (limited, applied) =
+                apply_headroom_ceiling(&audio, chunk_opts.headroom_ceiling_dbfs)?;
+            if applied {
+                headroom_applied = true;
+                repairs.push(format!(
+                    "Applied headroom ceiling ({:.1} dBFS) to prevent hard PCM clipping",
+                    chunk_opts.headroom_ceiling_dbfs
+                ));
+                audio = limited;
+            }
+        }
+
         let clipping = if codec == "wav" {
             inspect_wav_clipping(&audio).ok()
         } else {
             None
+        };
+
+        let total_chunks = reports.len();
+        let total_chars: usize = reports.iter().map(|r| r.chars).sum();
+        let total_retries: usize = reports.iter().map(|r| r.retries).sum();
+        let avg_chunk_ms = if total_chunks > 0 {
+            reports.iter().map(|r| r.latency_ms).sum::<u64>() / total_chunks as u64
+        } else {
+            0
+        };
+        let telemetry = TelemetrySummary {
+            total_chars,
+            total_chunks,
+            total_retries,
+            max_in_flight: self.config.max_in_flight,
+            avg_chunk_ms,
+            headroom_applied,
         };
 
         let mime_type = match codec.as_str() {
@@ -525,6 +717,7 @@ impl BulbulSafeClient {
             warnings,
             request_ids,
             clipping,
+            telemetry,
             total_ms: t0.elapsed().as_millis() as u64,
             chunks: reports,
         })
@@ -554,5 +747,30 @@ mod tests {
         assert_eq!(prep.payload.speech_sample_rate, 24000);
         assert!((prep.payload.loudness - 1.5).abs() < 1e-5);
         assert!(prep.guards.len() >= 4);
+    }
+
+    #[test]
+    fn validates_dict_id_and_rejects_tag_only_input() {
+        let client = BulbulSafeClient::new(ClientConfig::new("test_key")).unwrap();
+        let bad = SpeakOptions {
+            dict_id: Some("bad-dict-id".into()),
+            ..Default::default()
+        };
+        let prep_bad = client.prepare_request("hello", &bad);
+        assert!(prep_bad.payload.dict_id.is_none());
+        assert!(prep_bad.guards.iter().any(|g| g.contains("dict_id")));
+
+        let good = SpeakOptions {
+            dict_id: Some("p_abc12345".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            client.prepare_request("hello", &good).payload.dict_id.as_deref(),
+            Some("p_abc12345")
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt.block_on(client.speak("<happy>   </happy> [LAUGH]", &SpeakOptions::default(), false));
+        assert!(matches!(err, Err(BulbulError::EmptyText)));
     }
 }
