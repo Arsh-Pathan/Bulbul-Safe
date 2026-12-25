@@ -16,7 +16,7 @@ cargo run --example drishtibook
 # Open http://localhost:3000
 ```
 
-Demo video showcase page: [`https://drishtibook-demo.code-host.online`](https://drishtibook-demo.code-host.online) ([source](../drishtibook-demo/)).
+Live demo: [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
 
 ## Features
 - **224-Voice Live Preview (`🔊 Preview`):** Audition any verified `bulbul:v4-pro` speaker before converting a full chapter (`POST /api/preview-voice`).
