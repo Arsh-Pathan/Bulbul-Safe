@@ -1,9 +1,10 @@
 //! Guarded async client for Sarvam AI `bulbul:v4-pro` TTS.
 //!
 //! Enforces the live-verified `max_in_flight = 4` semaphore, retries `429`/`503`/`504`
-//! with exponential backoff (`Retry-After` aware), validates codec/sample-rate/speaker
-//! rules up front, clamps loudness to prevent verified hard PCM clipping, and stitches
-//! multi-chunk book/chapter narration into a single 16-bit PCM WAV buffer.
+//! with exponential backoff (`Retry-After` aware, capped at 10s), validates codec/sample-rate/speaker
+//! rules up front, clamps loudness (`<= 1.5`) to prevent verified hard PCM clipping during synthesis,
+//! stitches multi-chunk book/chapter narration into a single 16-bit PCM WAV buffer, and applies an
+//! honest pre/post-inspected output headroom ceiling.
 
 use crate::chunker::{ChunkOptions, chunk_text};
 use crate::sanitizer::{SanitizeOptions, sanitize_for_bulbul};
@@ -102,7 +103,8 @@ pub struct SpeakOptions {
     pub max_chars: usize,
     pub sanitize: SanitizeOptions,
     pub carry_emotion: bool,
-    /// Attenuate stitched WAV peaks exceeding `headroom_ceiling_dbfs` to avoid hard clipping.
+    /// Attenuate stitched WAV output peaks exceeding `headroom_ceiling_dbfs` to protect downstream playback.
+    /// Pre-attenuation clipping is preserved honestly in `ClippingReport::raw_clipped_samples`.
     pub normalize_headroom: bool,
     pub headroom_ceiling_dbfs: f64,
 }
@@ -252,13 +254,15 @@ impl BulbulSafeClient {
 
         if opts.model == "bulbul:v4-pro" {
             if language_code == "as-IN" {
+                // Default speaker was already resolved via `recommended_reader("as-IN")` above,
+                // so `speaker: None` selects `kangkana_as_conversational` before routing via `bn-IN`.
                 guards.push(
                     "Assamese 'as-IN' returns 400 on bulbul:v4-pro; routed via 'bn-IN'".to_string(),
                 );
                 language_code = "bn-IN".to_string();
             }
             if !is_valid_pro_speaker(&speaker) {
-                let fallback = recommended_reader(&language_code);
+                let fallback = recommended_reader(&opts.language_code);
                 guards.push(format!(
                     "Unsupported Pro speaker '{speaker}' replaced with '{fallback}'"
                 ));
@@ -387,7 +391,7 @@ impl BulbulSafeClient {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.parse::<u64>().ok())
-                    .map(|secs| secs * 1000)
+                    .map(|secs| secs.min(10) * 1000)
                     .unwrap_or_else(|| 750 * (1u64 << attempt));
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 continue;
@@ -529,7 +533,7 @@ impl BulbulSafeClient {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.parse::<u64>().ok())
-                    .map(|secs| secs * 1000)
+                    .map(|secs| secs.min(10) * 1000)
                     .unwrap_or_else(|| 750 * (1u64 << attempt));
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 continue;
@@ -616,7 +620,14 @@ impl BulbulSafeClient {
         );
 
         let mut chunk_opts = opts.clone();
-        if chunks.len() > 1 && chunk_opts.output_audio_codec == "wav" {
+        let mut repairs = sanitized.repairs;
+        if chunks.len() > 1 {
+            if !chunk_opts.output_audio_codec.eq_ignore_ascii_case("wav") {
+                repairs.push(
+                    "Multi-chunk synthesis switched to WAV for clean PCM stitching".to_string(),
+                );
+                chunk_opts.output_audio_codec = "wav".to_string();
+            }
             chunk_opts.mode = ApiMode::Rest;
         }
 
@@ -638,7 +649,6 @@ impl BulbulSafeClient {
 
         let mut audio_parts = Vec::with_capacity(handles.len());
         let mut reports = Vec::with_capacity(handles.len());
-        let mut repairs = sanitized.repairs;
         let mut warnings = Vec::new();
         let mut request_ids = Vec::new();
 
@@ -664,14 +674,25 @@ impl BulbulSafeClient {
             audio_parts.into_iter().flatten().collect()
         };
 
+        // Inspect raw upstream audio BEFORE any output headroom attenuation so clipping is reported honestly.
+        let raw_clipping = if codec == "wav" {
+            inspect_wav_clipping(&audio).ok()
+        } else {
+            None
+        };
+
         let mut headroom_applied = false;
         if codec == "wav" && chunk_opts.normalize_headroom {
             let (limited, applied) =
                 apply_headroom_ceiling(&audio, chunk_opts.headroom_ceiling_dbfs)?;
             if applied {
                 headroom_applied = true;
+                let raw_clipped = raw_clipping
+                    .as_ref()
+                    .map(|c| c.clipped_samples)
+                    .unwrap_or(0);
                 repairs.push(format!(
-                    "Applied headroom ceiling ({:.1} dBFS) to prevent hard PCM clipping",
+                    "Applied {:.1} dBFS output headroom ceiling (raw source clipped samples: {raw_clipped})",
                     chunk_opts.headroom_ceiling_dbfs
                 ));
                 audio = limited;
@@ -679,7 +700,17 @@ impl BulbulSafeClient {
         }
 
         let clipping = if codec == "wav" {
-            inspect_wav_clipping(&audio).ok()
+            if headroom_applied {
+                inspect_wav_clipping(&audio).ok().map(|mut post| {
+                    if let Some(ref raw) = raw_clipping {
+                        post.raw_peak = raw.peak;
+                        post.raw_clipped_samples = raw.clipped_samples;
+                    }
+                    post
+                })
+            } else {
+                raw_clipping
+            }
         } else {
             None
         };
@@ -748,6 +779,20 @@ mod tests {
         assert_eq!(prep.payload.speech_sample_rate, 24000);
         assert!((prep.payload.loudness - 1.5).abs() < 1e-5);
         assert!(prep.guards.len() >= 4);
+    }
+
+    #[test]
+    fn assamese_default_speaker_selects_kangkana_before_bn_routing() {
+        let client = BulbulSafeClient::new(ClientConfig::new("test_key")).unwrap();
+        let opts = SpeakOptions {
+            model: "bulbul:v4-pro".into(),
+            language_code: "as-IN".into(),
+            speaker: None,
+            ..Default::default()
+        };
+        let prep = client.prepare_request("নমস্কাৰ", &opts);
+        assert_eq!(prep.payload.language_code, "bn-IN");
+        assert_eq!(prep.payload.speaker, "kangkana_as_conversational");
     }
 
     #[test]

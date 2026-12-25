@@ -1,5 +1,6 @@
 //! Companion Sarvam AI API helpers used alongside `bulbul-safe`:
 //! - `mayura:v1` (`code-mixed` Hinglish / `modern-colloquial`) & `sarvam-translate:v1` (`POST /translate`)
+//! - `doc-ai` / Sarvam Vision (`POST /doc-ai/v1/job/parse` -> poll -> ordered blocks)
 //! - `sarvam-105b-conversations` (`POST /v1/chat/completions`)
 //! - `saaras:v3` (`POST /speech-to-text`)
 
@@ -78,8 +79,31 @@ pub struct TranscribeResult {
     pub request_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentParseResult {
+    pub job_id: String,
+    pub pages_processed: usize,
+    pub blocks_count: usize,
+    pub text: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DocAiStartRes {
+    job_id: String,
+}
+
+const COMPANION_BACKOFF_MS: [u64; 2] = [400, 900];
+
 impl SarvamCompanionClient {
     pub fn new(api_key: impl Into<String>) -> Result<Self, BulbulError> {
+        Self::with_base_url(api_key, DEFAULT_BASE_URL)
+    }
+
+    pub fn with_base_url(
+        api_key: impl Into<String>,
+        base_url: impl Into<String>,
+    ) -> Result<Self, BulbulError> {
         let key = api_key.into().trim().to_string();
         if key.is_empty() {
             return Err(BulbulError::MissingApiKey);
@@ -90,7 +114,7 @@ impl SarvamCompanionClient {
         Ok(Self {
             http,
             api_key: key,
-            base_url: DEFAULT_BASE_URL.to_string(),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
         })
     }
 
@@ -122,7 +146,21 @@ impl SarvamCompanionClient {
             }
             let mut slice_buf = String::new();
             let mut chunks = Vec::new();
-            for sentence in trimmed.split_inclusive(&['.', '!', '?', '।'][..]) {
+            for sentence in trimmed.split_inclusive(&['.', '!', '?', '।', '॥'][..]) {
+                if sentence.chars().count() > max_chunk_chars {
+                    if !slice_buf.is_empty() {
+                        chunks.push(std::mem::take(&mut slice_buf));
+                    }
+                    let mut chars = sentence.chars();
+                    loop {
+                        let part: String = chars.by_ref().take(max_chunk_chars).collect();
+                        if part.is_empty() {
+                            break;
+                        }
+                        chunks.push(part);
+                    }
+                    continue;
+                }
                 if slice_buf.chars().count() + sentence.chars().count() > max_chunk_chars
                     && !slice_buf.is_empty()
                 {
@@ -242,52 +280,75 @@ impl SarvamCompanionClient {
             .await
     }
 
-    /// Fast chat completion via `sarvam-105b-conversations`.
+    /// Fast chat completion via `sarvam-105b-conversations` with retry backoff.
     pub async fn chat(
         &self,
         system: &str,
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, BulbulError> {
-        let res = self
-            .http
-            .post(format!("{}/v1/chat/completions", self.base_url))
-            .header("api-subscription-key", &self.api_key)
-            .json(&ChatReq {
-                model: "sarvam-105b-conversations",
-                messages: vec![
-                    ChatMsg {
-                        role: "system",
-                        content: system,
-                    },
-                    ChatMsg {
-                        role: "user",
-                        content: prompt,
-                    },
-                ],
-                max_tokens,
-                temperature: 0.4,
-            })
-            .send()
-            .await?;
+        let mut attempt = 0usize;
+        loop {
+            let send_res = self
+                .http
+                .post(format!("{}/v1/chat/completions", self.base_url))
+                .header("api-subscription-key", &self.api_key)
+                .json(&ChatReq {
+                    model: "sarvam-105b-conversations",
+                    messages: vec![
+                        ChatMsg {
+                            role: "system",
+                            content: system,
+                        },
+                        ChatMsg {
+                            role: "user",
+                            content: prompt,
+                        },
+                    ],
+                    max_tokens,
+                    temperature: 0.4,
+                })
+                .send()
+                .await;
 
-        if !res.status().is_success() {
-            let status = res.status().as_u16();
-            let message = res.text().await.unwrap_or_default();
-            return Err(BulbulError::Api { status, message });
+            match send_res {
+                Ok(res) => {
+                    let status = res.status().as_u16();
+                    if res.status().is_success() {
+                        let parsed: ChatRes = res.json().await?;
+                        return Ok(parsed
+                            .choices
+                            .into_iter()
+                            .next()
+                            .and_then(|c| c.message.content)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string());
+                    }
+                    let message = res.text().await.unwrap_or_default();
+                    let retryable = matches!(status, 429 | 502 | 503 | 504);
+                    if retryable && attempt < COMPANION_BACKOFF_MS.len() {
+                        tokio::time::sleep(Duration::from_millis(COMPANION_BACKOFF_MS[attempt]))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(BulbulError::Api { status, message });
+                }
+                Err(err) => {
+                    if attempt < COMPANION_BACKOFF_MS.len() {
+                        tokio::time::sleep(Duration::from_millis(COMPANION_BACKOFF_MS[attempt]))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(err.into());
+                }
+            }
         }
-        let parsed: ChatRes = res.json().await?;
-        Ok(parsed
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|c| c.message.content)
-            .unwrap_or_default()
-            .trim()
-            .to_string())
     }
 
-    /// Speech-to-text transcription via `saaras:v3`.
+    /// Speech-to-text transcription via `saaras:v3` with retry backoff.
     pub async fn transcribe(
         &self,
         audio_bytes: Vec<u8>,
@@ -295,34 +356,266 @@ impl SarvamCompanionClient {
         mime: &str,
         language_code: Option<&str>,
     ) -> Result<TranscribeResult, BulbulError> {
-        let file_part = multipart::Part::bytes(audio_bytes)
+        let mut attempt = 0usize;
+        loop {
+            let file_part = multipart::Part::bytes(audio_bytes.clone())
+                .file_name(filename.to_string())
+                .mime_str(mime)?;
+            let mut form = multipart::Form::new()
+                .part("file", file_part)
+                .text("model", "saaras:v3");
+            if let Some(lang) = language_code
+                && !lang.is_empty()
+                && lang != "unknown"
+            {
+                form = form.text("language_code", lang.to_string());
+            }
+
+            let send_res = self
+                .http
+                .post(format!("{}/speech-to-text", self.base_url))
+                .header("api-subscription-key", &self.api_key)
+                .multipart(form)
+                .send()
+                .await;
+
+            match send_res {
+                Ok(res) => {
+                    let status = res.status().as_u16();
+                    if res.status().is_success() {
+                        let parsed: TranscribeResult = res.json().await?;
+                        return Ok(parsed);
+                    }
+                    let message = res.text().await.unwrap_or_default();
+                    let retryable = matches!(status, 429 | 502 | 503 | 504);
+                    if retryable && attempt < COMPANION_BACKOFF_MS.len() {
+                        tokio::time::sleep(Duration::from_millis(COMPANION_BACKOFF_MS[attempt]))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(BulbulError::Api { status, message });
+                }
+                Err(err) => {
+                    if attempt < COMPANION_BACKOFF_MS.len() {
+                        tokio::time::sleep(Duration::from_millis(COMPANION_BACKOFF_MS[attempt]))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(err.into());
+                }
+            }
+        }
+    }
+
+    /// Parse PDFs or scanned textbook images into reading-order text via Sarvam Document AI (`/doc-ai/v1/job/parse`).
+    pub async fn parse_document(
+        &self,
+        bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+        language: &str,
+    ) -> Result<DocumentParseResult, BulbulError> {
+        self.parse_document_with_poll(bytes, filename, mime, language, 1200, 40)
+            .await
+    }
+
+    #[doc(hidden)]
+    pub async fn parse_document_with_poll(
+        &self,
+        bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+        language: &str,
+        poll_interval_ms: u64,
+        max_attempts: usize,
+    ) -> Result<DocumentParseResult, BulbulError> {
+        let file_part = multipart::Part::bytes(bytes)
             .file_name(filename.to_string())
             .mime_str(mime)?;
-        let mut form = multipart::Form::new()
+        let form = multipart::Form::new()
             .part("file", file_part)
-            .text("model", "saaras:v3");
-        if let Some(lang) = language_code
-            && !lang.is_empty()
-            && lang != "unknown"
-        {
-            form = form.text("language_code", lang.to_string());
-        }
+            .text("language", language.to_string())
+            .text("output_format", "md".to_string());
 
-        let res = self
+        let start_res = self
             .http
-            .post(format!("{}/speech-to-text", self.base_url))
+            .post(format!("{}/doc-ai/v1/job/parse", self.base_url))
             .header("api-subscription-key", &self.api_key)
+            .header("accept-encoding", "identity")
             .multipart(form)
             .send()
             .await?;
 
+        if !start_res.status().is_success() {
+            let status = start_res.status().as_u16();
+            let message = start_res.text().await.unwrap_or_default();
+            return Err(BulbulError::Api { status, message });
+        }
+
+        let start_text = start_res.text().await.unwrap_or_default();
+        let started: DocAiStartRes =
+            serde_json::from_str(&start_text).map_err(|e| BulbulError::Api {
+                status: 502,
+                message: format!(
+                    "Document AI start decode error ({e}): {}",
+                    start_text.chars().take(200).collect::<String>()
+                ),
+            })?;
+        let job_id = started.job_id;
+        let mut final_status = String::new();
+
+        for _ in 0..max_attempts {
+            if poll_interval_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
+            }
+            let st_res = self
+                .http
+                .get(format!("{}/doc-ai/v1/job/{job_id}/status", self.base_url))
+                .header("api-subscription-key", &self.api_key)
+                .header("accept-encoding", "identity")
+                .send()
+                .await?;
+            if !st_res.status().is_success() {
+                let status = st_res.status().as_u16();
+                let message = st_res.text().await.unwrap_or_default();
+                return Err(BulbulError::Api { status, message });
+            }
+            let st_text = st_res.text().await.unwrap_or_default();
+            let st_val: serde_json::Value =
+                serde_json::from_str(&st_text).map_err(|e| BulbulError::Api {
+                    status: 502,
+                    message: format!(
+                        "Document AI status decode error ({e}): {}",
+                        st_text.chars().take(200).collect::<String>()
+                    ),
+                })?;
+            let state = st_val["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            match state.as_str() {
+                "completed" | "partially_completed" => {
+                    final_status = state;
+                    break;
+                }
+                "failed" | "rejected" => {
+                    let err_detail = st_val["error"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| st_val["error"]["message"].as_str().map(str::to_string))
+                        .or_else(|| st_val["documents"][0]["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| st_text.chars().take(240).collect());
+                    return Err(BulbulError::Api {
+                        status: 502,
+                        message: format!("Document AI job {job_id} {state}: {err_detail}"),
+                    });
+                }
+                _ => continue,
+            }
+        }
+
+        if final_status.is_empty() {
+            return Err(BulbulError::Api {
+                status: 504,
+                message: format!("Document AI job {job_id} timed out waiting for completion"),
+            });
+        }
+
+        let res = self
+            .http
+            .get(format!("{}/doc-ai/v1/job/{job_id}/results", self.base_url))
+            .header("api-subscription-key", &self.api_key)
+            .header("accept-encoding", "identity")
+            .send()
+            .await?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
             let message = res.text().await.unwrap_or_default();
             return Err(BulbulError::Api { status, message });
         }
-        let parsed: TranscribeResult = res.json().await?;
-        Ok(parsed)
+
+        let res_text = res.text().await.unwrap_or_default();
+        let res_val: serde_json::Value =
+            serde_json::from_str(&res_text).map_err(|e| BulbulError::Api {
+                status: 502,
+                message: format!(
+                    "Document AI results decode error ({e}): {}",
+                    res_text.chars().take(200).collect::<String>()
+                ),
+            })?;
+        let mut warnings = Vec::new();
+        let mut text_blocks = Vec::new();
+        let mut counted_pages = 0usize;
+
+        if let Some(docs) = res_val["documents"].as_array() {
+            for doc in docs {
+                if let Some(ws) = doc["warnings"].as_array() {
+                    for w in ws {
+                        if let Some(s) = w.as_str() {
+                            warnings.push(s.to_string());
+                        } else if let Some(msg) = w["message"].as_str() {
+                            warnings.push(msg.to_string());
+                        } else {
+                            warnings.push(w.to_string());
+                        }
+                    }
+                }
+                let mut pages: Vec<(usize, &serde_json::Value)> = doc["pages"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .enumerate()
+                            .map(|(idx, p)| {
+                                let pnum =
+                                    p["page_num"].as_u64().unwrap_or(idx as u64 + 1) as usize;
+                                (pnum, p)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                pages.sort_by_key(|(pnum, _)| *pnum);
+                counted_pages += pages.len();
+                for (_, page) in pages {
+                    let mut blocks: Vec<(usize, &str)> = page["blocks"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .enumerate()
+                                .filter_map(|(idx, b)| {
+                                    let txt = b["text"].as_str()?.trim();
+                                    if txt.is_empty() {
+                                        return None;
+                                    }
+                                    let ord =
+                                        b["reading_order"].as_u64().unwrap_or(idx as u64) as usize;
+                                    Some((ord, txt))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    blocks.sort_by_key(|(ord, _)| *ord);
+                    for (_, txt) in blocks {
+                        text_blocks.push(txt.to_string());
+                    }
+                }
+            }
+        }
+
+        let pages_processed = res_val["usage"]["pages_processed"]
+            .as_u64()
+            .map(|n| n as usize)
+            .filter(|&p| p > 0)
+            .unwrap_or(counted_pages);
+
+        Ok(DocumentParseResult {
+            job_id,
+            pages_processed,
+            blocks_count: text_blocks.len(),
+            text: text_blocks.join("\n\n"),
+            warnings,
+        })
     }
 }
 

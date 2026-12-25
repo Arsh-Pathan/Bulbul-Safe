@@ -79,6 +79,14 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         note: None,
     },
     LanguageInfo {
+        code: "as-IN",
+        tag: "as",
+        name: "Assamese",
+        native: "অসমীয়া",
+        native_pro_voices: true,
+        note: Some("Auto-routed via bn-IN for bulbul:v4-pro"),
+    },
+    LanguageInfo {
         code: "gu-IN",
         tag: "gu",
         name: "Gujarati",
@@ -405,6 +413,7 @@ pub fn recommended_reader(language_code: &str) -> &'static str {
         "te-IN" => "kavitha_te_narration",
         "kn-IN" => "suchitra_kn_narration",
         "bn-IN" => "arnab_bn_conversation",
+        "as-IN" => "kangkana_as_conversational",
         "gu-IN" => "pooja_gu_conversational",
         "pa-IN" => "harpreet_pa_narration",
         "ml-IN" | "od-IN" => "roopa_hi_narration",
@@ -436,6 +445,8 @@ mod tests {
 
     #[test]
     fn every_supported_language_maps_to_valid_pro_reader() {
+        assert_eq!(SUPPORTED_LANGUAGES.len(), 12);
+        assert_eq!(recommended_reader("as-IN"), "kangkana_as_conversational");
         for lang in SUPPORTED_LANGUAGES {
             let reader = recommended_reader(lang.code);
             assert!(

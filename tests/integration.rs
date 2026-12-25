@@ -8,10 +8,12 @@ use axum::{
     body::Body,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use base64::Engine;
-use bulbul_safe::{BulbulSafeClient, ClientConfig, SpeakOptions, inspect_wav_clipping};
+use bulbul_safe::{
+    BulbulSafeClient, ClientConfig, SarvamCompanionClient, SpeakOptions, inspect_wav_clipping,
+};
 use futures_util::stream;
 use serde_json::json;
 use std::sync::{
@@ -188,7 +190,7 @@ async fn retries_429_and_503_with_backoff_and_succeeds() {
 }
 
 #[tokio::test]
-async fn headroom_limiter_eliminates_clipped_wav_peaks() {
+async fn headroom_ceiling_reports_raw_clipping_and_attenuates_output() {
     let clipped = make_pcm_wav(&[0, 15000, 32767, -32768, 32766, -12000], 22050);
     let b64 = base64::engine::general_purpose::STANDARD.encode(clipped);
 
@@ -225,10 +227,106 @@ async fn headroom_limiter_eliminates_clipped_wav_peaks() {
         .unwrap();
 
     assert!(res.telemetry.headroom_applied);
+    let clip_meta = res.clipping.expect("expected clipping report");
+    assert_eq!(clip_meta.raw_clipped_samples, 3);
+    assert!(clip_meta.raw_peak >= 0.999);
+    assert_eq!(clip_meta.clipped_samples, 0);
+    assert!(clip_meta.peak < 0.92);
     let report = inspect_wav_clipping(&res.audio).unwrap();
     assert_eq!(report.clipped_samples, 0);
     assert!(report.peak < 0.92);
     assert!(res.repairs.iter().any(|r| r.contains("headroom ceiling")));
+    assert!(
+        res.repairs
+            .iter()
+            .any(|r| r.contains("raw source clipped samples: 3"))
+    );
+}
+
+#[tokio::test]
+async fn document_ai_parse_submits_polls_and_orders_blocks() {
+    let status_polls = Arc::new(AtomicUsize::new(0));
+    let polls_cl = status_polls.clone();
+
+    let app = Router::new()
+        .route(
+            "/doc-ai/v1/job/parse",
+            post(|| async {
+                (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "job_id": "job_doc_1",
+                        "status": "pending",
+                        "run_id": "run_1"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/doc-ai/v1/job/job_doc_1/status",
+            get(move || {
+                let polls = polls_cl.clone();
+                async move {
+                    let n = polls.fetch_add(1, Ordering::SeqCst) + 1;
+                    let st = if n < 2 { "pending" } else { "completed" };
+                    Json(json!({ "job_id": "job_doc_1", "status": st }))
+                }
+            }),
+        )
+        .route(
+            "/doc-ai/v1/job/job_doc_1/results",
+            get(|| async {
+                Json(json!({
+                    "job_id": "job_doc_1",
+                    "type": "digitise",
+                    "status": "completed",
+                    "usage": { "pages_processed": 2 },
+                    "documents": [{
+                        "warnings": ["minor skew"],
+                        "pages": [
+                            {
+                                "page_num": 2,
+                                "blocks": [
+                                    { "reading_order": 2, "text": "Second on page 2." },
+                                    { "reading_order": 1, "text": "First on page 2." }
+                                ]
+                            },
+                            {
+                                "page_num": 1,
+                                "blocks": [
+                                    { "reading_order": 2, "text": "   " },
+                                    { "reading_order": 1, "text": "Chapter 1 Heading." }
+                                ]
+                            }
+                        ]
+                    }]
+                }))
+            }),
+        );
+
+    let base_url = spawn_mock(app).await;
+    let client = SarvamCompanionClient::with_base_url("mock_key", base_url).unwrap();
+    let out = client
+        .parse_document_with_poll(
+            b"%PDF-1.4 fake".to_vec(),
+            "chapter.pdf",
+            "application/pdf",
+            "en-IN",
+            0,
+            5,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(out.job_id, "job_doc_1");
+    assert_eq!(out.pages_processed, 2);
+    assert_eq!(out.blocks_count, 3);
+    assert_eq!(
+        out.text,
+        "Chapter 1 Heading.\n\nFirst on page 2.\n\nSecond on page 2."
+    );
+    assert_eq!(out.warnings, vec!["minor skew"]);
+    assert_eq!(status_polls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

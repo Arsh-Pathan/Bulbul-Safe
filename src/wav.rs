@@ -1,4 +1,9 @@
-//! Pure-Rust 16-bit PCM WAV parser, stitcher, soft headroom limiter, and clipping inspector.
+//! Pure-Rust 16-bit PCM WAV parser, stitcher, output headroom ceiling, and clipping inspector.
+//!
+//! Note on DSP honesty: preventing hard clipping at synthesis time requires keeping `loudness`
+//! within safe bounds (`<= 1.5` in `client.rs`). `apply_headroom_ceiling` uniformly scales peak
+//! amplitude down to a target ceiling (e.g. `-0.8 dBFS`) to protect downstream playback/mixers;
+//! it does **not** reconstruct waveforms that were already flat-topped by the upstream model.
 
 use serde::Serialize;
 use thiserror::Error;
@@ -11,6 +16,8 @@ pub enum WavError {
     MalformedHeader,
     #[error("no valid WAV chunks to stitch")]
     EmptyInput,
+    #[error("unsupported WAV bit depth {0}; only 16-bit PCM is supported")]
+    UnsupportedBitDepth(u16),
     #[error(
         "WAV format mismatch: chunk {index} has {got_sr}Hz/{got_ch}ch vs {expected_sr}Hz/{expected_ch}ch"
     )]
@@ -41,6 +48,10 @@ pub struct ClippingReport {
     pub rms_db: f64,
     pub clipped_samples: usize,
     pub clip_pct: f64,
+    /// Pre-attenuation peak amplitude reported by the upstream audio before any headroom scaling.
+    pub raw_peak: f64,
+    /// Pre-attenuation sample count >= 32,760 before any headroom scaling.
+    pub raw_clipped_samples: usize,
 }
 
 fn find_chunk(buf: &[u8], tag: &[u8; 4]) -> Option<usize> {
@@ -123,6 +134,9 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
 /// Inspect a 16-bit PCM WAV buffer for peak amplitude, RMS dB, and hard clipping.
 pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
     let parsed = parse_wav(buf)?;
+    if parsed.bits_per_sample != 16 {
+        return Err(WavError::UnsupportedBitDepth(parsed.bits_per_sample));
+    }
     let mut max_abs: i32 = 0;
     let mut clipped_samples: usize = 0;
     let mut sum_sq: f64 = 0.0;
@@ -149,21 +163,29 @@ pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
         -60.0
     };
 
+    let peak = ((max_abs as f64 / 32_768.0) * 10_000.0).round() / 10_000.0;
     Ok(ClippingReport {
         sample_rate: parsed.sample_rate,
         num_channels: parsed.num_channels,
         duration_sec: parsed.duration_sec,
-        peak: ((max_abs as f64 / 32_768.0) * 10_000.0).round() / 10_000.0,
+        peak,
         rms_db: (rms_db * 100.0).round() / 100.0,
         clipped_samples,
         clip_pct: ((clipped_samples as f64 / count.max(1) as f64) * 100_000.0).round() / 1000.0,
+        raw_peak: peak,
+        raw_clipped_samples: clipped_samples,
     })
 }
 
-/// Apply gentle peak attenuation if audio exceeds `ceiling_dbfs` (e.g. `-0.8 dBFS`),
-/// eliminating hard clipping peaks without altering quieter passages.
+/// Apply uniform peak attenuation when audio exceeds `ceiling_dbfs` (e.g. `-0.8 dBFS`).
+///
+/// This protects downstream playback/mixers from full-scale peaks, though it cannot reconstruct
+/// harmonic distortion if samples were already flat-topped by upstream synthesis.
 pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>, bool), WavError> {
     let parsed = parse_wav(buf)?;
+    if parsed.bits_per_sample != 16 {
+        return Err(WavError::UnsupportedBitDepth(parsed.bits_per_sample));
+    }
     let ceiling_linear = 10f64.powf(ceiling_dbfs.min(-0.1) / 20.0);
     let mut max_abs: f64 = 0.0;
     for frame in parsed.pcm.as_chunks::<2>().0 {
@@ -287,5 +309,20 @@ mod tests {
         let after = inspect_wav_clipping(&fixed).unwrap();
         assert_eq!(after.clipped_samples, 0);
         assert!(after.peak < 0.90);
+    }
+
+    #[test]
+    fn rejects_unsupported_bit_depth() {
+        let mut wav = Vec::with_capacity(44 + 4);
+        wav.extend_from_slice(&encode_wav_header(22050, 1, 24, 4));
+        wav.extend_from_slice(&[0u8; 4]);
+        assert!(matches!(
+            inspect_wav_clipping(&wav),
+            Err(WavError::UnsupportedBitDepth(24))
+        ));
+        assert!(matches!(
+            apply_headroom_ceiling(&wav, -0.8),
+            Err(WavError::UnsupportedBitDepth(24))
+        ));
     }
 }

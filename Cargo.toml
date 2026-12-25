@@ -1,6 +1,6 @@
 [package]
 name = "bulbul-safe"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Production reliability Rust SDK, CLI, and 224-voice catalog for Sarvam AI Bulbul v4 Pro TTS."
 license = "MIT"
