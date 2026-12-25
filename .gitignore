@@ -7,3 +7,5 @@ outputs/
 *.log
 IDEAS_SHORTLIST.md
 pro-speakers-raw.txt
+__pycache__/
+*.pyc
