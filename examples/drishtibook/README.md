@@ -16,6 +16,8 @@ cargo run --example drishtibook
 # Open http://localhost:3000
 ```
 
+Demo video showcase page: [`https://drishtibook-demo.code-host.online`](https://drishtibook-demo.code-host.online) ([source](../drishtibook-demo/)).
+
 ## Features
 - **224-Voice Live Preview (`🔊 Preview`):** Audition any verified `bulbul:v4-pro` speaker before converting a full chapter (`POST /api/preview-voice`).
 - **`.txt`, `.md`, and `.html` Uploads:** Automatically strips `<script>`/`<style>` blocks, code fences, Markdown tables, unsupported tags, and normalizes math/science notation (`x²`, `≥`, `°C`, `√`).

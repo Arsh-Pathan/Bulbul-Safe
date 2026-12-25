@@ -125,6 +125,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) runs:
 [`examples/drishtibook/`](./examples/drishtibook/) is a standalone reference application demonstrating how to build a real societal-impact product on top of `bulbul-safe`: an **accessible regional-language textbook & book reader** addressing India's 12–15M print-disabled book gap.
 
 - **Launch:** `cargo run --example drishtibook` → open `http://localhost:3000`
+- **Demo Showcase Page:** [`examples/drishtibook-demo/`](./examples/drishtibook-demo/) — live on CodeHost at [`https://drishtibook-demo.code-host.online`](https://drishtibook-demo.code-host.online) (supports YouTube/Loom/Vimeo/MP4 embeds, local drop-in playback, 4-scene 60s storyboard, Presenter Mode `P`, High Contrast `H`).
 - **Docs:** See [`examples/drishtibook/README.md`](./examples/drishtibook/README.md) for features, accessibility shortcuts, and the 4 Sarvam AI products integrated.
 
 ---
