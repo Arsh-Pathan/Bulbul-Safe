@@ -330,7 +330,8 @@ body.high-contrast .file-btn:hover {
   border: 1.5px solid #ffffff;
   box-shadow: none;
 }
-body.high-contrast .btn-secondary[aria-pressed="true"] {
+body.high-contrast .btn-secondary[aria-pressed="true"],
+body.high-contrast .btn-secondary[aria-pressed="true"]:hover:not(:disabled) {
   background: #facc15;
   color: #000000;
   border-color: #facc15;
