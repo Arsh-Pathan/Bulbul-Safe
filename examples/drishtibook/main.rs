@@ -16,7 +16,7 @@ use axum::{
 use base64::Engine;
 use bulbul_safe::{
     BulbulSafeClient, ClientConfig, PRO_SPEAKERS, SUPPORTED_LANGUAGES, SanitizeOptions,
-    SarvamCompanionClient, SpeakOptions, list_voices, recommended_reader,
+    SarvamCompanionClient, SpeakOptions, list_voices, recommended_reader, sanitize_for_bulbul,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -148,12 +148,23 @@ async fn narrate(
         return Err(err_json(StatusCode::BAD_REQUEST, "Chapter text is empty."));
     }
 
+    let mut pre_repairs: Vec<String> = Vec::new();
     let mut translated_text: Option<String> = None;
     if req.translate && req.source_lang != req.target_lang {
+        // Sanitize HTML/Markdown/tags BEFORE calling sarvam-translate:v1 so markup never corrupts translation
+        let pre_clean = sanitize_for_bulbul(
+            &working_text,
+            &SanitizeOptions {
+                map_aliases: false,
+                normalize_textbook: req.normalize_textbook,
+                strip_all_tags: true,
+            },
+        );
+        pre_repairs = pre_clean.repairs;
         let companion = SarvamCompanionClient::new(&api_key)
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let translated = companion
-            .translate(&working_text, &req.source_lang, &req.target_lang)
+            .translate(&pre_clean.text, &req.source_lang, &req.target_lang)
             .await
             .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("Translate failed: {e}")))?;
         working_text = translated.clone();
@@ -178,10 +189,16 @@ async fn narrate(
         ..Default::default()
     };
 
-    let res = client
+    let mut res = client
         .speak(&working_text, &opts, true)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    for r in pre_repairs {
+        if !res.repairs.contains(&r) {
+            res.repairs.push(r);
+        }
+    }
 
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&res.audio);
     Ok(Json(json!({
@@ -277,11 +294,15 @@ async fn doubt(
         ));
     }
 
+    let lang_name = SUPPORTED_LANGUAGES
+        .iter()
+        .find(|l| l.code == req.language_code)
+        .map(|l| format!("{} ({})", l.name, l.code))
+        .unwrap_or_else(|| req.language_code.clone());
     let sys = format!(
-        "You are DrishtiBook, a patient, accessible teacher. Answer the student's doubt in plain, \
-         spoken-friendly language matching '{}' strictly grounded in the chapter below. \
-         Keep the answer under 350 characters. Do NOT use Markdown, bullet points, or asterisks.",
-        req.language_code
+        "You are DrishtiBook, a patient, accessible teacher. Answer the student's doubt ONLY in {lang_name} \
+         (using native script) strictly grounded in the chapter below. \
+         Keep the answer under 350 characters. Do NOT use Markdown, bullet points, or asterisks."
     );
     let prompt = format!("CHAPTER:\n{}\n\nSTUDENT QUESTION:\n{}", req.chapter, question);
 

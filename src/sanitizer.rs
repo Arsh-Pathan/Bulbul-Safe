@@ -276,7 +276,18 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
         }
     }
 
-    // 7. Collapse whitespace while preserving paragraph structure
+    // 7. Decode common HTML entities cleanly
+    let before_ent = text.clone();
+    text = text
+        .replace("&amp;", " and ")
+        .replace("&nbsp;", " ")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    if text != before_ent {
+        repairs.push("Decoded HTML entities for natural speech".to_string());
+    }
+
+    // 8. Collapse whitespace while preserving paragraph structure
     text = text.replace("\r\n", "\n");
     text = re_spaces().replace_all(&text, " ").into_owned();
     text = text
