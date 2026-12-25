@@ -1,15 +1,15 @@
 # DrishtiBook (Example App Built With `bulbul-safe`)
 
-An accessible regional-language textbook and book reader built on top of the [`bulbul-safe`](../../README.md) Rust SDK + Axum.
+> **Community-built on Sarvam AI (unofficial).** An accessible regional-language textbook and book reader built on top of the [`bulbul-safe`](../../README.md) Rust SDK + Axum.
 
 ## Why This Example Exists
-India has **5M+ visually impaired** citizens (Census) and an estimated **12–15M print-disabled** individuals (low vision, dyslexia, motor disabilities), yet **less than 1–5% of books** exist in accessible formats — with regional-language NCERT and college textbooks often lagging months behind syllabus updates.
+India has millions of visually impaired and print-disabled readers (low vision, dyslexia, motor disabilities) facing a severe shortage of accessible regional-language textbooks.
 
-DrishtiBook demonstrates how `bulbul-safe` turns raw `.txt`, `.md`, or `.html` chapters (including STEM formulas, HTML markup, and long multi-paragraph prose) into clean, clip-free, offline-ready accessible audio across 11 Indian languages.
+DrishtiBook demonstrates how `bulbul-safe` turns **PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` chapters** (including STEM formulas, HTML markup, and long multi-paragraph prose) into clean, accessible, offline-ready audio across **11 Indian languages + English** (`hi`, `mr`, `ta`, `te`, `kn`, `bn`, `as` auto-routed via `bn-IN`, `gu`, `pa`, plus `ml` and `od` via verified cross-voice fallback).
 
 ## Run
 
-From the repository root (with `SARVAM_API_KEY` set in `.env` or entered via the UI):
+From the repository root (with `SARVAM_API_KEY` set in `.env` or entered via the UI **API Key** button):
 
 ```bash
 cargo run --example drishtibook
@@ -19,21 +19,24 @@ cargo run --example drishtibook
 Live demo: [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
 
 ## Features
-- **224-Voice Live Preview (`🔊 Preview`):** Audition any verified `bulbul:v4-pro` speaker before converting a full chapter (`POST /api/preview-voice`).
-- **`.txt`, `.md`, and `.html` Uploads:** Automatically strips `<script>`/`<style>` blocks, code fences, Markdown tables, unsupported tags, and normalizes math/science notation (`x²`, `≥`, `°C`, `√`).
-- **Offline Study Pack Export (`.html`):** Generates a single self-contained, accessible HTML bundle containing embedded base64 WAV audio, sanitized chapter text, and any generated summary/flashcards.
-- **Voice & Text Doubt Q&A:** Push-to-talk mic or typed question answered strictly from the chapter and spoken back in the target language (`16 MiB` upload body limit).
-- **Keyboard-First Accessibility:**
-  - `Space` — Play / Pause
-  - `J` / `L` — Previous / Next section
+- **PDF & Textbook Photo Upload (Sarvam Document AI):** Extracts reading-order text from `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.webp` files via `POST /api/parse-document`.
+- **Live `bulbul-safe: ON / OFF` Toggle:** Compare protected narration (sanitized, chunked, shared `Semaphore(4)`, clamped loudness, honest pre/post clipping telemetry) side-by-side against a direct raw `POST /text-to-speech` call (no hidden translate retries, forwards real API `warnings`).
+- **Everyday Hinglish, Casual Spoken & Formal Styles:** Uses `mayura:v1` (`code-mixed` / `modern-colloquial`) with automatic fallback to `sarvam-translate:v1` (`formal`).
+- **224-Voice Live Preview:** Audition any verified `bulbul:v4-pro` speaker before converting a full chapter (`POST /api/preview-voice`).
+- **Warm Paper & High Contrast Modes:** Crisp light default inspired by Sarvam's flagship aesthetic, optional **Warm Paper** ivory reading pages, and **High Contrast (H)** pure `#000`/`#fff`/`#facc15` mode.
+- **Offline Study Pack Export (`.html`):** Generates a single self-contained HTML bundle with embedded WAV audio, sanitized chapter text, and any generated summary/flashcards. *(Note: WAV keeps lossless 16-bit PCM QA intact; future versions can add framed MP3/OPUS export for smaller mobile packs.)*
+- **Voice & Text Doubt Q&A:** Push-to-talk mic (with Safari/iOS `audio/mp4` + Chrome `audio/webm` fallback) or typed question answered strictly from the chapter and spoken back.
+- **Keyboard Shortcuts:**
+  - `Space` — Play / Pause (resumes whichever player was last active)
+  - `J` / `L` — Previous / Next page
   - `M` — Toggle Voice Doubt mic
   - `H` — Toggle High Contrast mode
-  - `A-` / `A+` — Adjust text scale
-  - ARIA live-region announcements and `localStorage` persistence across reloads.
-- **Live `bulbul-safe` Protection Log:** Displays peak/clipping QA, chunk/retry/limiter telemetry, automatic repairs, API `request_id`s, and a one-click **Copy Bug Report** button.
+- **Display Popover Controls:** `A-` / `A+` text scale buttons, High Contrast toggle, and shortcut reference.
+- **Shared Production State:** Single shared `BulbulSafeClient` (`Semaphore(4)` + pooled HTTP client) per API key and a `12,000`-character chapter guard to prevent runaway API spend.
 
-## Sarvam AI Products Used
+## 5 Sarvam AI Products Used
 1. **`bulbul:v4-pro`** (via `bulbul-safe`) — Expressive narration & voice preview
-2. **`sarvam-translate:v1`** — Chapter translation across Indian languages
-3. **`sarvam-105b-conversations`** — Summaries, active-recall flashcards & grounded Q&A
-4. **`saaras:v3`** — Voice-doubt speech-to-text transcription
+2. **Document AI (`/doc-ai/v1/job/parse`)** — PDF & scanned textbook OCR in reading order
+3. **`mayura:v1` & `sarvam-translate:v1`** — Hinglish / colloquial & formal translation across 11 Indian languages
+4. **`sarvam-105b-conversations`** — Summaries, active-recall flashcards & grounded Q&A
+5. **`saaras:v3`** — Voice-doubt speech-to-text transcription

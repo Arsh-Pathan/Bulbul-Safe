@@ -1,22 +1,22 @@
 # `bulbul-safe`
 
-> **Production reliability Rust SDK, CLI, and authoritative 224-voice catalog for Sarvam AI `bulbul:v4-pro` TTS.**
+> **Community-built on Sarvam AI (unofficial).** Production reliability **Rust SDK, CLI, zero-dependency Python companion SDK**, and authoritative **224-voice catalog** for Sarvam AI `bulbul:v4-pro` TTS — plus [`DrishtiBook`](./examples/drishtibook/), an accessible PDF/photo/text textbook reader.
 
 Built for the **Sarvam Year-End Hackathon (Dec 2026)** · **Beta Testers (`bulbul:v4-pro`) Track**.
 
 ---
 
-## Part 1 — `bulbul-safe` (Primary SDK & CLI)
+## Part 1 — `bulbul-safe` (`v0.3.0` Rust Crate, CLI & Python SDK)
 
-### Real `bulbul:v4-pro` Failure Modes Solved
-During live Pre-GA stress-testing of `bulbul:v4-pro` (documented with exact `request_id`s in [`BULBUL_V4_PRO_AUDIT.md`](./BULBUL_V4_PRO_AUDIT.md)), we uncovered concrete production failure modes that any developer integrating the model will hit:
+### Real `bulbul:v4-pro` Failure Modes Caught & Guarded
+All 10 live Pre-GA probes — with **full, un-truncated `request_id`s** — are committed in [`audit-evidence.json`](./audit-evidence.json) and summarized in [`BULBUL_V4_PRO_AUDIT.md`](./BULBUL_V4_PRO_AUDIT.md):
 
-- **Undocumented concurrency cap (`4` in-flight):** Firing 5 parallel requests triggers `429 rate_limit_exceeded_error`. → Guarded with `tokio::sync::Semaphore::new(4)` + exponential backoff on `429`/`503`/`504`.
-- **Silent neural gibberish on unknown `[BRACKET]` tags:** `[CHUCKLE]` is spoken as `"chocolate"`, and `[SNEEZE]..[CLEARS THROAT]` hallucinates `"fuel gum, Shoji"`. → `sanitizer.rs` maps common aliases and strips all unsupported bracket tokens.
-- **HTML / SSML literal read-out:** `<b>Hello</b>` is read aloud as `"less than B greater than Hello..."` with `warnings: null`. → Strips HTML/SSML/Markdown/`<script>`/`<style>` blocks and decodes HTML entities.
-- **Hard PCM clipping on `<shout>`:** Even default `loudness=1.0` clips (`2` samples), climbing to `133` clipped samples at `2.5` (`warnings: null`). → Clamps `loudness <= 1.5` and applies a `-0.8 dBFS` WAV headroom ceiling.
-- **500 Unicode-character limit & emotion decay:** Long chapters fail with `400`, and `<whisper>` drifts `+3.71 dB` louder across a 13-second paragraph. → Unicode-safe Indic sentence/clause chunker (`।` / `॥`) with active emotion tag carry-over.
-- **Undocumented Pro voices & Assamese bug:** The API accepts **224 speakers** (including 3 Gujarati voices, `shubh_en_audiobook`, `ritu_hi_medical`, and 2 Assamese voices whose `as-IN` code returns `400` unless routed via `bn-IN`). → Full catalog + automatic `as-IN` → `bn-IN` routing and invalid `dict_id` guard.
+- **Undocumented concurrency cap (`4` in-flight):** 5 parallel requests return `4/5` HTTP `200` + `1` HTTP `429`. -> Shared `tokio::sync::Semaphore(4)` (`asyncio.Semaphore(4)` in Python) + exponential backoff (`Retry-After` capped at 10s).
+- **Silent literal/garbled `[BRACKET]` tags:** `A [CHUCKLE] B [YAWN] C.` is heard as `"A chuckle, B, I."` with `warnings: []`. -> Maps known aliases and strips unsupported bracket tokens.
+- **HTML / SSML / Markdown leakage:** `<b>bold text</b> check.` is read aloud as `"less than B, greater than bold text, less than by B, greater than check."` with `warnings: []`. -> Strips comments, `<!DOCTYPE>`, `<script>`/`<style>`, unsupported `<angle>` tags, and Markdown; decodes HTML math entities (`&deg;`, `&le;`, `&ge;`) before STEM expansion and `&lt;`, `&gt;`, numeric entities afterward.
+- **Hard PCM clipping on `<shout>`:** At `loudness=2.5`, `ashwin_en_sports_energetic` hard-clipped **`70` samples** (`peak=1.0`, `warnings: []`). -> Clamps `loudness <= 1.5` **before** synthesis to prevent clipping, records **pre-attenuation** `raw_peak` and `raw_clipped_samples` honestly, and applies an optional `-0.8 dBFS` output headroom ceiling to protect downstream playback (uniform attenuation does not reconstruct already flat-topped waveforms).
+- **500 Unicode-character limit & emotion carry-over:** `500` Devanagari chars (`1,288` UTF-8 bytes) return `200`; `501` chars (`1,291` bytes) return `400`. -> Unicode-safe Indic sentence/clause chunker (`।` / `॥`) capped at `440` chars with active emotion tag carry-over across chunks.
+- **224 verified Pro voices & Assamese `400` workaround:** Ships all 224 API-validated speakers. Raw `as-IN` returns `400`, while `kangkana_as_conversational` routed with `bn-IN` returns `200 OK`. -> Resolves `as-IN` default speaker **before** rewriting `as-IN` -> `bn-IN`. Also auto-upgrades OPUS `22050 Hz` -> `24000 Hz`, clamps stream rates to `<= 24000 Hz`, and switches multi-chunk non-WAV requests to WAV for clean PCM stitching.
 
 ### Quickstart
 
@@ -24,6 +24,7 @@ During live Pre-GA stress-testing of `bulbul:v4-pro` (documented with exact `req
 cp .env.example .env
 # Set SARVAM_API_KEY=your_key_here inside .env
 cargo test --all-targets
+python -m unittest discover -s sdk/python -v
 ```
 
 ### Rust Library Usage
@@ -41,37 +42,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. Sanitize & chunk without hitting the network
     let clean = sanitize_for_bulbul(
-        "<b>Note:</b> [YAWN] (whispering) x^2 ≥ 4",
+        "<b>Note:</b> [YAWN] (whispering) x^2 >= 4 at 100&deg;C",
         &SanitizeOptions::default(),
     );
     let _chunks = chunk_text(&clean.text, &Default::default());
 
-    // 3. Safe multi-chunk narration (Semaphore(4), backoff, headroom limiter, stitched WAV)
+    // 3. Safe multi-chunk narration (shared Semaphore(4), backoff, honest clipping QA, stitched WAV)
     let client = BulbulSafeClient::from_env()?;
     let result = client
         .speak(
-            "<b>Chapter 1:</b> When x^2 ≥ 4 at 0°C... [YAWN] (whispering) Listen carefully.",
+            "<b>Chapter 1:</b> When x^2 >= 4 at 0°C... [YAWN] (whispering) Listen carefully.",
             &SpeakOptions {
-                language_code: "en-IN".into(),
-                loudness: 2.2, // Clamped to safe ceiling (1.5)
+                language_code: "as-IN".into(), // auto-picks kangkana_as_conversational, routes via bn-IN
+                loudness: 2.2,                 // clamped to safe ceiling (1.5)
                 ..Default::default()
             },
             false,
         )
         .await?;
     std::fs::write("chapter.wav", &result.audio)?;
-    println!("Telemetry: {:?} | Clipping: {:?}", result.telemetry, result.clipping);
-
-    // 4. Incremental HTTP streaming with callback (~611–886 ms cold first chunk)
-    let (stream_report, _guards) = client
-        .synthesize_stream_with_callback("Streaming hello.", &SpeakOptions::default(), |bytes| {
-            println!("received {} audio bytes", bytes.len());
-        })
-        .await?;
-    println!("Request ID: {:?}", stream_report.request_id);
+    println!("Request IDs: {:?} | Clipping: {:?}", result.request_ids, result.clipping);
     Ok(())
 }
 ```
+
+### Python Companion SDK (Zero Dependencies)
+
+For the majority of developers building in Python, [`sdk/python/bulbul_safe.py`](./sdk/python/bulbul_safe.py) mirrors the exact same 224-voice catalog, sanitizer, Indic chunker, `asyncio.Semaphore(4)`, `as-IN` -> `bn-IN` routing, `loudness <= 1.5` clamp, WAV stitcher, and honest raw-vs-ceiling clipping telemetry using only Python stdlib (`5/5` tests passing). See [`sdk/python/README.md`](./sdk/python/README.md).
 
 ### CLI Reference
 
@@ -80,73 +77,73 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 cargo run --bin bulbul-safe -- voices --lang gu
 cargo run --bin bulbul-safe -- voices --domain audiobook
 
-# Preview HTML/tag/STEM formula sanitization
-cargo run --bin bulbul-safe -- sanitize "<b>Chapter 1</b> [YAWN] (whispering) If x^2 ≥ 4"
+# Extract reading-order text from a PDF or scanned textbook photo via Sarvam Document AI
+cargo run --bin bulbul-safe -- parse textbook.pdf --lang hi-IN --out chapter.txt
 
-# Narrate a single .txt, .md, or .html file into a stitched, clip-checked WAV
-cargo run --bin bulbul-safe -- speak chapter.txt --out chapter.wav --lang hi-IN --speaker shruti_hi_edtech
+# Preview HTML/comment/tag/STEM formula sanitization
+cargo run --bin bulbul-safe -- sanitize "<!-- c --><b>Ch 1</b> [YAWN] (whispering) 100&deg;C &amp; (soft) cloth"
 
-# Batch-convert a folder of chapters into WAVs + batch-report.json
+# Narrate .txt, .md, .html, .pdf, or image (supports --mode, --codec, --pitch, --dict-id, --translate)
+cargo run --bin bulbul-safe -- speak chapter.pdf --out chapter.wav --lang en-IN --translate hi-IN --speaker shruti_hi_edtech
+
+# Batch-convert a folder of chapters into WAVs + batch-report.json (stem-collision safe)
 cargo run --bin bulbul-safe -- batch ./chapters --out ./audio_out --lang hi-IN
 
-# Run the 6-probe live Pre-GA diagnostic audit suite (saves JSON with request_ids)
-cargo run --bin bulbul-safe -- audit --out audit-run.json
+# Run all 10 live Pre-GA diagnostic probes and save full un-truncated request_ids
+cargo run --bin bulbul-safe -- audit --out audit-evidence.json
 ```
 
-### Architecture & Testing
+### Architecture & Verification
 
 ```text
 bulbul-safe/
 ├── src/
 │   ├── lib.rs              # Public Rust crate API
-│   ├── voices.rs           # Authoritative 224-speaker catalog & recommender
-│   ├── sanitizer.rs        # HTML/SSML/Markdown/unknown-[BRACKET] & STEM sanitizer
-│   ├── chunker.rs          # Unicode-safe Indic sentence/clause chunker w/ emotion carry-over
-│   ├── wav.rs              # Pure-Rust 16-bit PCM WAV stitcher, headroom limiter & clip detector
-│   ├── client.rs           # Guarded async BulbulSafeClient (Semaphore(4), backoff, REST + Stream)
-│   ├── sarvam.rs           # Companion clients: sarvam-translate:v1, sarvam-105b, saaras:v3
-│   └── bin/bulbul-safe.rs  # CLI (voices, sanitize, speak, batch, audit)
-├── tests/integration.rs    # Deterministic mock-HTTP integration tests
-├── examples/drishtibook/   # Example app built on top of bulbul-safe
+│   ├── voices.rs           # 224-speaker catalog & 12-language recommender (incl. as-IN)
+│   ├── sanitizer.rs        # Comments/HTML/SSML/Markdown/bracket & STEM sanitizer
+│   ├── chunker.rs          # Unicode-safe Indic chunker w/ emotion carry-over
+│   ├── wav.rs              # Pure-Rust 16-bit PCM WAV stitcher, headroom ceiling & raw/post clip QA
+│   ├── client.rs           # Shared async BulbulSafeClient (Semaphore(4), Retry-After cap, REST + Stream)
+│   ├── sarvam.rs           # Document AI, mayura:v1 + sarvam-translate:v1, sarvam-105b, saaras:v3
+│   └── bin/bulbul-safe.rs  # CLI (voices, sanitize, parse, speak, batch, audit)
+├── sdk/python/             # Zero-dependency stdlib Python companion SDK + 5 unit tests
+├── tests/integration.rs    # 5 deterministic mock-HTTP integration tests (incl. Document AI)
+├── examples/drishtibook/   # Example app built on top of bulbul-safe (shared AppState Semaphore(4))
 ├── .github/workflows/ci.yml
-└── BULBUL_V4_PRO_AUDIT.md  # Verified Pre-GA audit report with exact request_ids
+├── audit-evidence.json     # Full 10-probe live JSON with un-truncated request_ids
+└── BULBUL_V4_PRO_AUDIT.md  # Verified Pre-GA audit report
 ```
 
-GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) runs:
+Checks currently passing:
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets -- -D warnings`
-- `cargo test --all-targets` (`15` unit + `4` mock-HTTP integration tests)
-- `cargo build --release --bin bulbul-safe`
+- `cargo test --all-targets` (**`24/24` passing**: `19` unit + `5` mock-HTTP integration tests)
+- `python -m unittest discover -s sdk/python -v` (**`5/5` passing**)
 
 ---
 
 ## Part 2 — Example App Built With `bulbul-safe`: `DrishtiBook`
 
-[`examples/drishtibook/`](./examples/drishtibook/) is a standalone reference application demonstrating how to build a real societal-impact product on top of `bulbul-safe`: an **accessible regional-language textbook & book reader** addressing India's 12–15M print-disabled book gap.
+[`examples/drishtibook/`](./examples/drishtibook/) is a standalone accessible textbook and book reader demonstrating `bulbul-safe` end-to-end across **5 Sarvam AI products** and **11 Indian languages + English** (9 Indian languages with native Pro voices including auto-routed Assamese, plus Malayalam and Odia via verified cross-voice fallback).
 
 - **Live Demo:** [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
-- **Launch Locally:** `cargo run --example drishtibook` → open `http://localhost:3000`
-- **Demo Showcase Page Source:** [`examples/drishtibook-demo/`](./examples/drishtibook-demo/) (local static demo-video showcase template supporting YouTube/Loom/Vimeo/MP4 embeds, local drop-in playback, 4-scene 60s storyboard, Presenter Mode `P`, High Contrast `H`).
-- **Docs:** See [`examples/drishtibook/README.md`](./examples/drishtibook/README.md) for features, accessibility shortcuts, and the 4 Sarvam AI products integrated.
+- **Launch Locally:** `cargo run --example drishtibook` -> open `http://localhost:3000`
+- **Docs:** See [`examples/drishtibook/README.md`](./examples/drishtibook/README.md) for features, accessibility shortcuts, and limitations.
 
 ---
 
-## 2-Day Testing & Bug-Hunting Checklist
+## 5 Sarvam AI Products Integrated
+1. **Bulbul (`bulbul:v4-pro`)** — Expressive Indic TTS (REST + HTTP Streaming) guarded by `bulbul-safe`
+2. **Document AI (`/doc-ai/v1/job/parse`)** — Asynchronous PDF and scanned textbook image OCR in reading order
+3. **Mayura & Sarvam Translate (`mayura:v1` + `sarvam-translate:v1`)** — Everyday Hinglish / colloquial translation with automatic formal fallback across 11 Indian languages
+4. **Sarvam 105B (`sarvam-105b-conversations`)** — Grounded doubt clearing, summaries, and active-recall flashcards
+5. **Saaras (`saaras:v3`)** — Push-to-talk voice doubts and round-trip audit verification
 
-- [ ] Run `cargo run --bin bulbul-safe -- audit --out audit-day2.json` daily and diff warnings/latencies.
-- [ ] Test all 11 languages with `batch` on real NCERT/regional prose (especially **Malayalam**, **Odia**, **Gujarati**, **Assamese via `bn-IN`**).
-- [ ] Stress-test `dict_id` pronunciation overrides and check `REST` (`404`) vs `Stream` (`500`) behavior.
-- [ ] Listen by ear to mixed Indian/US comma numbers (`₹12,34,567` vs `$1,234,567`) to isolate TTS vs `saaras:v3` STT errors.
-- [ ] Add retry backoff to `SarvamCompanionClient::translate` after observing one transient connection error.
-- [ ] Submit new verified `request_id`s to [`BULBUL_V4_PRO_AUDIT.md`](./BULBUL_V4_PRO_AUDIT.md) and Sarvam's Tally feedback form.
-
----
-
-## Sarvam AI Products Used
-- **Bulbul (`bulbul:v4-pro`)** — Expressive Indian-language TTS (REST + HTTP Streaming)
-- **Sarvam Translate (`sarvam-translate:v1`)** — Regional Indian language translation (used by `sarvam.rs` & `DrishtiBook`)
-- **Sarvam 105B (`sarvam-105b-conversations`)** — Summaries, flashcards & grounded doubt clearing (used by `DrishtiBook`)
-- **Saaras (`saaras:v3`)** — Round-trip audit verification & voice-doubt STT
+## Remaining Manual Pre-Submission Checklist
+- [ ] Flip `Arsh-Pathan/Bulbul-Safe` from private to public on GitHub before final submission.
+- [ ] Record a 60–90s demo video showcasing live Raw (`OFF`) vs Safe (`ON`) comparison and PDF upload via Document AI, then add the link to the hackathon update form.
+- [ ] Submit detailed feedback (linking `audit-evidence.json`) on Sarvam's participant feedback Tally form.
+- [ ] Manually listen to `ml-IN` and `od-IN` Hindi-fallback narration plus mixed comma numbers (`₹12,34,567` vs `$1,234,567`) to log qualitative pronunciation notes.
 
 ## License
 MIT — see [`LICENSE`](./LICENSE).

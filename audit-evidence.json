@@ -1,0 +1,165 @@
+{
+  "checks": [
+    {
+      "details": [
+        {
+          "request_id": "20261225_25ad8276-4efe-4871-922a-8acf32a711bf",
+          "status": "200"
+        },
+        {
+          "request_id": "20261225_3804484c-1abc-4686-ab80-db382b70382d",
+          "status": "200"
+        },
+        {
+          "request_id": "20261225_d0603381-8dbb-46a7-9e38-65d4c0db6788",
+          "status": "200"
+        },
+        {
+          "request_id": null,
+          "status": "HTTP 429: Too many model='bulbul:v4-pro' requests in flight for this subscription. Please retry after a few seconds."
+        },
+        {
+          "request_id": "20261225_4a3e6a8b-2b80-4fb2-8ff4-6b6e201e4d85",
+          "status": "200"
+        }
+      ],
+      "hit_429": true,
+      "probe": "concurrency_5x",
+      "succeeded": 4
+    },
+    {
+      "heard": "A chuckle, B, I.",
+      "input": "A [CHUCKLE] B [YAWN] C.",
+      "probe": "unsupported_brackets",
+      "request_id": "20261225_36685623-f11d-4f22-ac07-5895932face3",
+      "warnings": []
+    },
+    {
+      "heard": "less than B, greater than bold text, less than by B, greater than check.",
+      "input": "<b>bold text</b> check.",
+      "probe": "html_literal_readout",
+      "request_id": "20261225_9340b5be-5696-457a-aa77-1d35cae45ea9",
+      "warnings": []
+    },
+    {
+      "probe": "loudness_clipping",
+      "results": [
+        {
+          "clipping": {
+            "clip_pct": 0.0,
+            "clipped_samples": 0,
+            "duration_sec": 3.6,
+            "num_channels": 1,
+            "peak": 0.9793,
+            "raw_clipped_samples": 0,
+            "raw_peak": 0.9793,
+            "rms_db": -13.78,
+            "sample_rate": 22050
+          },
+          "loudness": 1.0,
+          "request_id": "20261225_8e313bd5-d53c-4393-bc1a-79e4d70848cf",
+          "warnings": []
+        },
+        {
+          "clipping": {
+            "clip_pct": 0.113,
+            "clipped_samples": 70,
+            "duration_sec": 2.8,
+            "num_channels": 1,
+            "peak": 1.0,
+            "raw_clipped_samples": 70,
+            "raw_peak": 1.0,
+            "rms_db": -9.23,
+            "sample_rate": 22050
+          },
+          "loudness": 2.5,
+          "request_id": "20261225_4e691a29-264e-4567-9114-6a0e92b5ca5f",
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "bytes": 203128,
+      "first_chunk_ms": 216,
+      "headers_ms": 206,
+      "probe": "cold_http_stream",
+      "request_id": "20261225_7d337506-0233-493a-bc5f-cf4984ca5cd4",
+      "total_ms": 1514,
+      "warnings": []
+    },
+    {
+      "assamese_raw_error": "{\"error\":{\"message\":\"as-IN is not supported by bulbul:v4-pro. Use bulbul:v4-flash or bulbul:v3.\",\"code\":\"invalid_request_error\",\"request_id\":\"20261225_5840b18f-662c-4997-bef1-1173e3bef7a6\"}}",
+      "assamese_raw_request_id": "20261225_5840b18f-662c-4997-bef1-1173e3bef7a6",
+      "assamese_raw_status": 400,
+      "assamese_via_bn_ok": true,
+      "assamese_via_bn_request_id": "20261225_a292810b-59b9-47dd-8f8a-5074579831bc",
+      "gujarati_ok": true,
+      "gujarati_request_id": "20261225_869fe57c-61cb-4d89-9715-811144827091",
+      "malayalam_fallback_ok": true,
+      "malayalam_request_id": "20261225_8976fe57-ae39-4e97-a100-f2c534146303",
+      "odia_fallback_ok": true,
+      "odia_request_id": "20261225_2e8bea55-175e-4663-80c3-0ee01fcb1627",
+      "probe": "regional_and_hidden_voices"
+    },
+    {
+      "probe": "opus_22050_error",
+      "request_id": "20261225_3394f734-d471-4bcd-833a-db99fbec5c95",
+      "response": "{\"error\":{\"message\":\"OPUS codec requires one of these sample rates: 8000, 12000, 16000, 24000, 48000 Hz. Current sample rate: 22050 Hz. Please use a supported sample rate or choose a different codec.\",\"code\":\"invalid_request_error\",\"request_id\":\"20261225_3394f734-d471-4bcd-833a-db99fbec5c95\"}}",
+      "status": 400
+    },
+    {
+      "probe": "stream_32000_cap",
+      "request_id": "20261225_29519eb7-d352-4060-8c44-d7c8b8bc4246",
+      "response": "{\"error\":{\"message\":\"Speech sample rate can only be 8000, 16000, 22050, 24000 Hz\",\"code\":\"invalid_request_error\",\"request_id\":\"20261225_29519eb7-d352-4060-8c44-d7c8b8bc4246\"}}",
+      "status": 400
+    },
+    {
+      "probe": "unicode_500_vs_501_limit",
+      "results": [
+        {
+          "error": null,
+          "request_id": "20261225_2efa46c4-72d7-4d01-9736-6af225fa7073",
+          "status": 200,
+          "unicode_chars": 500,
+          "utf8_bytes": 1288
+        },
+        {
+          "error": "{\"error\":{\"message\":\"model='bulbul:v4-pro' only supports up to 500 characters (got 501). Split longer text across multiple requests, or use model='bulbul:v4-flash' for the full 2500-character limit.\",\"code\":\"invalid_request_error\",\"request_",
+          "request_id": "20261225_913c588e-d7da-4dea-8e50-a243c9958299",
+          "status": 400,
+          "unicode_chars": 501,
+          "utf8_bytes": 1291
+        }
+      ]
+    },
+    {
+      "neutral": {
+        "request_id": "20261225_c86a4e9d-a9df-4bdd-a452-0c28d168f008",
+        "rms": {
+          "duration_sec": 17.12,
+          "end_minus_start_db": 0.34,
+          "end_third_rms_db": -15.11,
+          "overall_rms_db": -15.47,
+          "start_third_rms_db": -15.45
+        },
+        "warnings": []
+      },
+      "probe": "whisper_rms_drift",
+      "speaker": "rustom_en_suspense",
+      "whisper": {
+        "request_id": "20261225_2caed56a-9a70-472b-bc06-22998af273c2",
+        "rms": {
+          "duration_sec": 18.48,
+          "end_minus_start_db": -0.1,
+          "end_third_rms_db": -16.17,
+          "overall_rms_db": -15.51,
+          "start_third_rms_db": -16.07
+        },
+        "warnings": []
+      }
+    }
+  ],
+  "model": "bulbul:v4-pro",
+  "probe_count": 10,
+  "timestamp_unix": 1798207603
+}
