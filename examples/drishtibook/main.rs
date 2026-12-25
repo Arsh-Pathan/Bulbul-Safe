@@ -1,28 +1,27 @@
-//! DrishtiBook — Accessible Regional-Language Textbook & Book Reader
-//! Built directly on the `bulbul-safe` Rust crate + Axum.
+//! DrishtiBook: reference accessible book reader demo built on the `bulbul-safe` Rust crate.
 //!
-//! Uses 5 real Sarvam AI products:
-//! - `bulbul:v4-pro` (via shared `bulbul-safe` `Semaphore(4)`: sanitized, chunked, clip-checked, stitched WAV)
-//! - `doc-ai` / Sarvam Vision (`POST /doc-ai/v1/job/parse`: PDF & scanned textbook OCR)
-//! - `mayura:v1` (everyday Hinglish / colloquial) & `sarvam-translate:v1` (11 Indian languages + English)
-//! - `sarvam-105b-conversations` (study summaries, flashcards, grounded doubt clearing)
-//! - `saaras:v3` (push-to-talk voice doubt transcription)
+//! Also serves:
+//! - `/docs`: `bulbul-safe` documentation, live `/api/sandbox` inspector, and 10-probe audit explorer
+//! - `/demo`: inline demo video page streaming the `v0.4.0` GitHub Release MP4
+//! - `/api/health`, `/api/voices`, `/api/sandbox`, `/api/audit-evidence`, `/api/parse-document`,
+//!   `/api/preview-voice`, `/api/narrate`, `/api/study-aid`, `/api/doubt`
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
+    response::Html,
     routing::{get, post},
 };
 use base64::Engine;
 use bulbul_safe::{
-    BulbulSafeClient, ClientConfig, PRO_SPEAKERS, SUPPORTED_LANGUAGES, SanitizeOptions,
-    SarvamCompanionClient, SpeakOptions, TranslateStyle, inspect_wav_clipping, list_voices,
-    recommended_reader, sanitize_for_bulbul,
+    BulbulError, BulbulSafeClient, ChunkOptions, ClientConfig, PRO_SPEAKERS, SUPPORTED_LANGUAGES,
+    SanitizeOptions, SarvamCompanionClient, SpeakOptions, TranslateStyle, chunk_text,
+    inspect_wav_clipping, list_voices, recommended_reader, sanitize_for_bulbul,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +30,41 @@ use tokio::sync::RwLock;
 use tower_http::services::ServeDir;
 
 const MAX_CHAPTER_CHARS: usize = 12_000;
+const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SESSION_CLIENTS: usize = 64;
+
+struct SessionCache {
+    map: HashMap<String, BulbulSafeClient>,
+    order: VecDeque<String>,
+}
+
+impl SessionCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<BulbulSafeClient> {
+        self.map.get(key).cloned()
+    }
+
+    /// FIFO bounded eviction: inserting a 65th session evicts only the oldest entry
+    /// instead of clearing every active user's shared AIMD client.
+    fn insert(&mut self, key: String, client: BulbulSafeClient) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        if self.order.len() >= MAX_SESSION_CLIENTS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.map.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, client);
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -39,7 +72,9 @@ struct AppState {
     default_client: Option<BulbulSafeClient>,
     default_companion: Option<SarvamCompanionClient>,
     raw_http: reqwest::Client,
-    session_clients: Arc<RwLock<HashMap<String, BulbulSafeClient>>>,
+    session_clients: Arc<RwLock<SessionCache>>,
+    static_dir: PathBuf,
+    audit_evidence_path: Option<PathBuf>,
 }
 
 impl AppState {
@@ -57,8 +92,6 @@ impl AppState {
             .or_else(|| (!self.default_api_key.is_empty()).then(|| self.default_api_key.clone()))
     }
 
-    /// Return a shared `BulbulSafeClient` so concurrent HTTP requests share a single `Semaphore(4)`
-    /// and a single HTTP connection pool instead of rebuilding clients per request.
     async fn resolve_bulbul_client(
         &self,
         headers: &HeaderMap,
@@ -72,15 +105,12 @@ impl AppState {
             {
                 let guard = self.session_clients.read().await;
                 if let Some(existing) = guard.get(&key) {
-                    return Ok(existing.clone());
+                    return Ok(existing);
                 }
             }
             let client = BulbulSafeClient::new(ClientConfig::new(&key))
                 .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             let mut guard = self.session_clients.write().await;
-            if guard.len() >= MAX_SESSION_CLIENTS {
-                guard.clear();
-            }
             guard.insert(key, client.clone());
             return Ok(client);
         }
@@ -110,11 +140,38 @@ impl AppState {
     }
 }
 
+fn map_bulbul_status(err: &BulbulError) -> StatusCode {
+    match err {
+        BulbulError::MissingApiKey => StatusCode::UNAUTHORIZED,
+        BulbulError::EmptyText
+        | BulbulError::UnsupportedCodec(_)
+        | BulbulError::InvalidParameter(_) => StatusCode::BAD_REQUEST,
+        BulbulError::CircuitOpen { .. } => StatusCode::SERVICE_UNAVAILABLE,
+        BulbulError::Api { status, .. } => {
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY)
+        }
+        _ => StatusCode::BAD_GATEWAY,
+    }
+}
+
 #[derive(Deserialize)]
 struct VoiceQuery {
     lang: Option<String>,
     domain: Option<String>,
     q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SandboxReq {
+    text: String,
+    #[serde(default = "default_max_chars")]
+    max_chars: usize,
+    #[serde(default = "default_true")]
+    normalize_indic: bool,
+    #[serde(default = "default_true")]
+    normalize_textbook: bool,
+    #[serde(default = "default_true")]
+    carry_emotion: bool,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +239,7 @@ struct DoubtReq {
 #[derive(Serialize)]
 struct HealthResp {
     ok: bool,
+    version: &'static str,
     has_env_key: bool,
     total_pro_voices: usize,
     languages: &'static [bulbul_safe::voices::LanguageInfo],
@@ -203,6 +261,9 @@ fn default_one() -> f32 {
 fn default_true() -> bool {
     true
 }
+fn default_max_chars() -> usize {
+    440
+}
 fn default_style() -> String {
     "hinglish".to_string()
 }
@@ -219,9 +280,35 @@ fn err_json(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Val
     (status, Json(json!({ "ok": false, "error": msg.into() })))
 }
 
+fn extract_json_object(raw: &str) -> Option<String> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    (end >= start).then(|| raw[start..=end].to_string())
+}
+
+async fn serve_static_html(
+    st: &AppState,
+    filename: &str,
+) -> Result<Html<String>, (StatusCode, String)> {
+    let path = st.static_dir.join(filename);
+    tokio::fs::read_to_string(&path)
+        .await
+        .map(Html)
+        .map_err(|_| (StatusCode::NOT_FOUND, format!("{filename} not found")))
+}
+
+async fn docs_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
+    serve_static_html(&st, "docs.html").await
+}
+
+async fn demo_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
+    serve_static_html(&st, "demo.html").await
+}
+
 async fn health(State(st): State<AppState>) -> Json<HealthResp> {
     Json(HealthResp {
         ok: true,
+        version: env!("CARGO_PKG_VERSION"),
         has_env_key: !st.default_api_key.is_empty(),
         total_pro_voices: PRO_SPEAKERS.len(),
         languages: SUPPORTED_LANGUAGES,
@@ -251,6 +338,52 @@ async fn voices(Query(q): Query<VoiceQuery>) -> Json<Value> {
     }))
 }
 
+/// Live sanitizer, Indic normalizer, and Unicode chunker inspector (no API key required).
+async fn sandbox(Json(req): Json<SandboxReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if req.text.chars().count() > MAX_CHAPTER_CHARS {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Input exceeds {MAX_CHAPTER_CHARS} character limit."),
+        ));
+    }
+    let opts = SanitizeOptions {
+        map_aliases: true,
+        normalize_textbook: req.normalize_textbook,
+        normalize_indic: req.normalize_indic,
+        strip_all_tags: false,
+    };
+    let san = sanitize_for_bulbul(&req.text, &opts);
+    let chunks = chunk_text(
+        &san.text,
+        &ChunkOptions {
+            max_chars: req.max_chars.clamp(60, 2450),
+            carry_emotion: req.carry_emotion,
+        },
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "sanitized": san,
+        "chunks": chunks,
+    })))
+}
+
+async fn audit_evidence(
+    State(st): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref path) = st.audit_evidence_path else {
+        return Err(err_json(
+            StatusCode::NOT_FOUND,
+            "audit-evidence.json not packaged on this server.",
+        ));
+    };
+    let raw = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(val))
+}
+
 async fn parse_document(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -265,17 +398,17 @@ async fn parse_document(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("Invalid file base64: {e}")))?;
-    if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+    if bytes.is_empty() || bytes.len() > MAX_UPLOAD_BYTES {
         return Err(err_json(
-            StatusCode::BAD_REQUEST,
-            "Document must be between 1 byte and 12 MiB.",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Document must be between 1 byte and 10 MiB.",
         ));
     }
 
     let parsed = companion
         .parse_document(bytes, &req.filename, &req.mime_type, &req.language)
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("Document AI failed: {e}")))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), format!("Document AI failed: {e}")))?;
 
     Ok(Json(json!({
         "ok": true,
@@ -309,7 +442,7 @@ async fn narrate(
 
     let style = parse_translate_style(&req.translation_style);
 
-    // RAW / UNPROTECTED BYPASS MODE (bulbul-safe: OFF) for honest live A/B comparison
+    // Raw bypass mode (bulbul-safe: OFF) for direct side-by-side comparison
     if !req.bulbul_safe {
         let api_key = st
             .resolve_key(&headers)
@@ -340,20 +473,14 @@ async fn narrate(
                 .send()
                 .await
                 .map_err(|e| {
-                    (
-                        StatusCode::BAD_GATEWAY,
-                        Json(json!({
-                            "ok": false,
-                            "bulbul_safe": false,
-                            "error": format!("Raw translate request error: {e}"),
-                        })),
-                    )
+                    err_json(StatusCode::BAD_GATEWAY, format!("Raw translate error: {e}"))
                 })?;
             if !tr_res.status().is_success() {
                 let code = tr_res.status().as_u16();
                 let msg = tr_res.text().await.unwrap_or_default();
+                let http_status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
                 return Err((
-                    StatusCode::BAD_GATEWAY,
+                    http_status,
                     Json(json!({
                         "ok": false,
                         "bulbul_safe": false,
@@ -363,13 +490,9 @@ async fn narrate(
                 ));
             }
             let tr_json: Value = tr_res.json().await.map_err(|e| {
-                (
+                err_json(
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({
-                        "ok": false,
-                        "bulbul_safe": false,
-                        "error": format!("Raw translate JSON error: {e}"),
-                    })),
+                    format!("Translate JSON error: {e}"),
                 )
             })?;
             let translated = tr_json["translated_text"]
@@ -386,7 +509,7 @@ async fn narrate(
             .speaker
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| recommended_reader(&req.target_lang).to_string());
+            .unwrap_or_else(|| "shubh_en_audiobook".to_string());
 
         let raw_res = st
             .raw_http
@@ -421,12 +544,13 @@ async fn narrate(
             .headers()
             .get("x-request-id")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
+            .map(str::to_string);
 
         if !raw_res.status().is_success() {
             let msg = raw_res.text().await.unwrap_or_default();
+            let http_status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY);
             return Err((
-                StatusCode::BAD_GATEWAY,
+                http_status,
                 Json(json!({
                     "ok": false,
                     "bulbul_safe": false,
@@ -437,28 +561,19 @@ async fn narrate(
         }
 
         let payload: Value = raw_res.json().await.map_err(|e| {
-            (
+            err_json(
                 StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "ok": false,
-                    "bulbul_safe": false,
-                    "error": format!("Raw bulbul:v4-pro JSON parse failed: {e}"),
-                })),
+                format!("Raw JSON parse failed: {e}"),
             )
         })?;
-
         let audio_b64 = payload["audios"][0]
             .as_str()
             .unwrap_or_default()
             .to_string();
         if audio_b64.is_empty() {
-            return Err((
+            return Err(err_json(
                 StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "ok": false,
-                    "bulbul_safe": false,
-                    "error": "Raw bulbul:v4-pro returned empty audio payload.",
-                })),
+                "Raw bulbul:v4-pro returned empty audio payload.",
             ));
         }
 
@@ -477,7 +592,7 @@ async fn narrate(
         let clipping = inspect_wav_clipping(&wav_bytes).ok();
         let req_id = payload["request_id"]
             .as_str()
-            .map(|s| s.to_string())
+            .map(str::to_string)
             .or(header_req_id);
         let request_ids: Vec<String> = req_id.into_iter().collect();
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -516,12 +631,15 @@ async fn narrate(
 
     let mut pre_repairs: Vec<String> = Vec::new();
     let mut translated_text: Option<String> = None;
-    if req.translate && req.source_lang != req.target_lang {
+    let should_translate = req.translate && req.source_lang != req.target_lang;
+    if should_translate {
+        // Strip markup only before translation so English STEM expansions aren't baked into pre-translation prose.
         let pre_clean = sanitize_for_bulbul(
             &working_text,
             &SanitizeOptions {
                 map_aliases: false,
-                normalize_textbook: req.normalize_textbook,
+                normalize_textbook: false,
+                normalize_indic: false,
                 strip_all_tags: true,
             },
         );
@@ -530,7 +648,7 @@ async fn narrate(
         let translated = companion
             .translate_with_style(&pre_clean.text, &req.source_lang, &req.target_lang, style)
             .await
-            .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("Translate failed: {e}")))?;
+            .map_err(|e| err_json(map_bulbul_status(&e), format!("Translate failed: {e}")))?;
         working_text = translated.clone();
         translated_text = Some(translated);
     }
@@ -543,9 +661,11 @@ async fn narrate(
         pace: req.pace,
         loudness: req.loudness,
         output_audio_codec: "wav".to_string(),
+        use_crossfade: true,
         sanitize: SanitizeOptions {
             map_aliases: true,
             normalize_textbook: req.normalize_textbook,
+            normalize_indic: req.normalize_textbook,
             strip_all_tags: false,
         },
         ..Default::default()
@@ -554,7 +674,7 @@ async fn narrate(
     let mut res = client
         .speak(&working_text, &opts, true)
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), e.to_string()))?;
 
     for r in pre_repairs {
         if !res.repairs.contains(&r) {
@@ -588,9 +708,8 @@ async fn preview_voice(
     Json(req): Json<PreviewVoiceReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let client = st.resolve_bulbul_client(&headers).await?;
-
     let sample = match req.language_code.as_str() {
-        "hi-IN" => "हेलो! मैं DrishtiBook reader हूँ। आज का chapter आराम से सुनने के लिए ready हैं?",
+        "hi-IN" => "हेलो! मैं DrishtiBook reader हूँ। आज का chapter सुनने के लिए ready हैं?",
         "mr-IN" => "नमस्कार! मी दृष्टिबुक रीडर आहे. आजचा धडा ऐकण्यासाठी तयार आहात का?",
         "ta-IN" => "வணக்கம்! நான் திருஷ்டிபுக் வாசிப்பாளர். இன்றைய பாடத்தைக் கேட்கத் தயாரா?",
         "te-IN" => "నమస్కారం! నేను దృష్టిబుక్ రీడర్ ని. ఈ రోజు పాఠం వినడానికి సిద్ధమా?",
@@ -601,7 +720,7 @@ async fn preview_voice(
         "pa-IN" => "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਦ੍ਰਿਸ਼ਟੀਬੁੱਕ ਰੀਡਰ ਹਾਂ। ਕੀ ਤੁਸੀਂ ਅੱਜ ਦਾ ਪਾਠ ਸੁਣਨ ਲਈ ਤਿਆਰ ਹੋ?",
         "ml-IN" => "നമസ്കാരം! ഞാൻ ദൃഷ്ടിബുക്ക് റീഡർ ആണ്. ഇന്നത്തെ പാഠം കേൾക്കാൻ തയ്യാറാണോ?",
         "od-IN" => "ନମସ୍କାର! ମୁଁ ଦୃଷ୍ଟିବୁକ୍ ରିଡର୍। ଆଜିର ଅଧ୍ୟାୟ ଶୁଣିବାକୁ ପ୍ରସ୍ତୁତ କି?",
-        _ => "Hello! I am DrishtiBook. Ready to listen to today's chapter clearly and comfortably?",
+        _ => "Hello! I am DrishtiBook. Ready to read today's chapter aloud?",
     };
 
     let resolved_speaker = req
@@ -610,18 +729,20 @@ async fn preview_voice(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| recommended_reader(&req.language_code).to_string());
 
-    let opts = SpeakOptions {
-        model: "bulbul:v4-pro".to_string(),
-        language_code: req.language_code,
-        speaker: Some(resolved_speaker.clone()),
-        output_audio_codec: "wav".to_string(),
-        ..Default::default()
-    };
-
     let res = client
-        .speak(sample, &opts, false)
+        .speak(
+            sample,
+            &SpeakOptions {
+                model: "bulbul:v4-pro".to_string(),
+                language_code: req.language_code,
+                speaker: Some(resolved_speaker.clone()),
+                output_audio_codec: "wav".to_string(),
+                ..Default::default()
+            },
+            false,
+        )
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), e.to_string()))?;
 
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&res.audio);
     Ok(Json(json!({
@@ -652,39 +773,27 @@ async fn study_aid(
 
     let companion = st.resolve_companion(&headers)?;
     let register_note = if req.translation_style != "formal" && req.language_code == "hi-IN" {
-        " Use natural everyday Hinglish (casual conversational Hindi in Devanagari naturally mixed with everyday English words like chapter, light, mirror, formula, concept — avoid heavy shuddh/Sanskritized textbook Hindi)."
+        " Use everyday Hinglish (Devanagari Hindi mixed with common English words like chapter, formula, concept)."
     } else if req.translation_style != "formal" {
-        " Use simple, friendly everyday spoken language rather than stiff textbook phrasing."
+        " Use plain everyday spoken phrasing rather than stiff textbook language."
     } else {
         ""
     };
     let sys = format!(
-        "You are DrishtiBook, an accessible study assistant for print-disabled and college students. \
-         Respond in the language matching BCP-47 code '{}'.{} \
-         Return ONLY valid JSON without markdown fences: \
-         {{\"summary\":[\"...\",\"...\",\"...\"],\"flashcards\":[{{\"q\":\"...\",\"a\":\"...\"}}]}} \
-         Keep each bullet and flashcard concise, clear, and strictly grounded in the provided chapter.",
+        "Return ONLY valid JSON without commentary: \
+         {{\"summary\":[\"...\",\"...\",\"...\"],\"flashcards\":[{{\"q\":\"...\",\"a\":\"...\"}}]}}. \
+         Respond in BCP-47 language '{}'.{} Stay strictly grounded in the chapter.",
         req.language_code, register_note
     );
 
     let raw = companion
         .chat(&sys, &req.text, 1200)
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), e.to_string()))?;
 
-    let cleaned = raw
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-
-    let parsed: Value = serde_json::from_str(cleaned).unwrap_or_else(|_| {
-        json!({
-            "summary": [cleaned],
-            "flashcards": []
-        })
-    });
+    let parsed: Value = extract_json_object(&raw)
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| json!({ "summary": [raw.trim()], "flashcards": [] }));
 
     Ok(Json(json!({ "ok": true, "aid": parsed })))
 }
@@ -722,7 +831,7 @@ async fn doubt(
         } else {
             "webm"
         };
-        let tr = companion
+        companion
             .transcribe(
                 audio_bytes,
                 &format!("doubt.{ext}"),
@@ -730,8 +839,8 @@ async fn doubt(
                 Some(&req.language_code),
             )
             .await
-            .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("Saaras STT failed: {e}")))?;
-        tr.transcript
+            .map_err(|e| err_json(map_bulbul_status(&e), format!("Saaras STT failed: {e}")))?
+            .transcript
     } else {
         req.question.unwrap_or_default().trim().to_string()
     };
@@ -749,14 +858,13 @@ async fn doubt(
         .map(|l| format!("{} ({})", l.name, l.code))
         .unwrap_or_else(|| req.language_code.clone());
     let register_note = if req.translation_style != "formal" && req.language_code == "hi-IN" {
-        " Use natural everyday Hinglish (conversational Hindi in Devanagari naturally mixed with everyday English words like chapter, light, mirror, formula — avoid heavy shuddh/Sanskritized textbook Hindi)."
+        " Use everyday Hinglish (Devanagari Hindi mixed with common English words)."
     } else {
-        " Use native script and simple everyday spoken phrasing."
+        " Use native script and plain spoken phrasing."
     };
     let sys = format!(
-        "You are DrishtiBook, a patient, accessible teacher. Answer the student's doubt in {lang_name} \
-         strictly grounded in the chapter below.{register_note} \
-         Keep the answer under 350 characters. Do NOT use Markdown, bullet points, or asterisks."
+        "Answer the student's question in {lang_name} strictly grounded in the chapter below.{register_note} \
+         Keep it under 350 characters. No Markdown, bullets, or asterisks."
     );
     let prompt = format!(
         "CHAPTER:\n{}\n\nSTUDENT QUESTION:\n{}",
@@ -766,7 +874,7 @@ async fn doubt(
     let answer = companion
         .chat(&sys, &prompt, 450)
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("LLM failed: {e}")))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), format!("LLM failed: {e}")))?;
 
     let tts_client = st.resolve_bulbul_client(&headers).await?;
     let tts = tts_client
@@ -781,7 +889,7 @@ async fn doubt(
             false,
         )
         .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("TTS failed: {e}")))?;
+        .map_err(|e| err_json(map_bulbul_status(&e), format!("TTS failed: {e}")))?;
 
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&tts.audio);
     Ok(Json(json!({
@@ -822,17 +930,22 @@ async fn main() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/drishtibook/static")
         });
 
-    let default_client = if default_api_key.is_empty() {
-        None
-    } else {
-        BulbulSafeClient::new(ClientConfig::new(&default_api_key)).ok()
-    };
-    let default_companion = if default_api_key.is_empty() {
-        None
-    } else {
-        SarvamCompanionClient::new(&default_api_key).ok()
-    };
+    let audit_evidence_path = [
+        PathBuf::from("/app/audit-evidence.json"),
+        PathBuf::from("audit-evidence.json"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("audit-evidence.json"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+
+    let default_client = (!default_api_key.is_empty())
+        .then(|| BulbulSafeClient::new(ClientConfig::new(&default_api_key)).ok())
+        .flatten();
+    let default_companion = (!default_api_key.is_empty())
+        .then(|| SarvamCompanionClient::new(&default_api_key).ok())
+        .flatten();
     let raw_http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .build()
         .expect("failed to build HTTP client");
@@ -842,33 +955,44 @@ async fn main() {
         default_client,
         default_companion,
         raw_http,
-        session_clients: Arc::new(RwLock::new(HashMap::new())),
+        session_clients: Arc::new(RwLock::new(SessionCache::new())),
+        static_dir: static_dir.clone(),
+        audit_evidence_path,
     };
 
     let app = Router::new()
+        .route("/docs", get(docs_page))
+        .route("/docs/", get(docs_page))
+        .route("/demo", get(demo_page))
+        .route("/demo/", get(demo_page))
         .route("/api/health", get(health))
         .route("/api/voices", get(voices))
+        .route("/api/sandbox", post(sandbox))
+        .route("/api/audit-evidence", get(audit_evidence))
         .route("/api/parse-document", post(parse_document))
         .route("/api/preview-voice", post(preview_voice))
         .route("/api/narrate", post(narrate))
         .route("/api/study-aid", post(study_aid))
         .route("/api/doubt", post(doubt))
-        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
         .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let key_note = if default_api_key.is_empty() {
-        "not set in .env (enter via API Key button)"
-    } else {
-        "loaded from .env"
-    };
-    println!("\n  DrishtiBook (powered by bulbul-safe Rust SDK)");
-    println!("  Listening on  http://{addr}");
-    println!("  Static dir:   {}", static_dir.display());
-    println!("  SARVAM_API_KEY: {key_note}");
     println!(
-        "  Products: bulbul:v4-pro | doc-ai:parse | mayura:v1 + sarvam-translate:v1 | sarvam-105b | saaras:v3\n"
+        "\n  DrishtiBook (demo built on bulbul-safe v{})",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("  App:  http://{addr}/");
+    println!("  Docs: http://{addr}/docs");
+    println!("  Demo: http://{addr}/demo");
+    println!(
+        "  SARVAM_API_KEY: {}\n",
+        if default_api_key.is_empty() {
+            "not set (enter via UI)"
+        } else {
+            "loaded from env"
+        }
     );
 
     let listener = tokio::net::TcpListener::bind(addr)

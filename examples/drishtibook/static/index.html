@@ -10,18 +10,25 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Serif+Devanagari:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=0.6.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.4.0" />
+    <link rel="stylesheet" href="/docs.css?v=0.4.0" />
   </head>
   <body>
     <a href="#mainContent" class="skip-link">Skip to reader</a>
     <div class="sarvam-aura" aria-hidden="true"></div>
 
-    <!-- Clean Single-Row Navbar (no announcement bar) -->
     <header class="topbar" id="siteTopbar">
       <div class="brand">
         <span class="wordmark-main">DrishtiBook</span>
         <span class="wordmark-sub">by bulbul-safe</span>
       </div>
+
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="/docs">Docs</a>
+        <a href="/" aria-current="page">Demo App</a>
+        <a href="/demo">Demo Video</a>
+        <a href="https://github.com/Arsh-Pathan/Bulbul-Safe" target="_blank" rel="noopener">GitHub</a>
+      </nav>
 
       <div class="topbar-actions" role="toolbar" aria-label="Display and key controls">
         <details id="displayMenu" class="display-menu">
@@ -80,12 +87,12 @@
       </svg>
       <div class="hero-eyebrow">
         <span class="eyebrow-rule" aria-hidden="true"></span>
-        <span>Accessible Regional Book Reader</span>
+        <span>Reference Demo · Built on bulbul-safe</span>
         <span class="eyebrow-rule" aria-hidden="true"></span>
       </div>
-      <h1 class="hero-headline">Read and listen in every Indian voice</h1>
+      <h1 class="hero-headline">Regional textbooks, read aloud cleanly</h1>
       <p class="hero-subtitle">
-        Drop a PDF, textbook photo, or notes. Listen in 11 Indian languages and ask doubts by voice.
+        Drop a PDF, textbook photo, or notes. Listen in 11 Indian languages and ask questions by voice.
       </p>
     </section>
 
@@ -285,7 +292,7 @@
               </div>
               <div id="studyAidOut">
                 <p class="muted" style="margin:10px 0 0;">
-                  Generate concise bullet notes and active-recall flashcards from the current chapter via <code>sarvam-105b</code>.
+                  Generate concise bullet notes and study flashcards from the current chapter via <code>sarvam-105b</code>.
                 </p>
               </div>
             </div>
@@ -294,7 +301,7 @@
               <div id="guardLogArea">
                 <h2>bulbul-safe Report</h2>
                 <p class="muted" style="margin:10px 0 0;">
-                  Convert a chapter to inspect honest clipping QA, sanitization repairs, retries, and full Sarvam request IDs.
+                  Convert a chapter to inspect clipping metrics, LUFS/dBTP loudness, sanitization events, retries, and full Sarvam request IDs.
                 </p>
               </div>
             </div>
@@ -362,6 +369,6 @@
       </div>
     </dialog>
 
-    <script src="/app.js?v=0.6.0"></script>
+    <script src="/app.js?v=0.4.0"></script>
   </body>
 </html>

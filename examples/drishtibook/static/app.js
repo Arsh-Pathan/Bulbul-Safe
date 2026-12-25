@@ -37,7 +37,7 @@ const SAMPLES = [
     lang: "en-IN",
     targetLang: "en-IN",
     style: "formal",
-    text: "<h2>Quarterly Reliability Note &amp; Audio QA</h2>\n\n<b>Status:</b> Live pipelines hit HTTP 429 when firing > 4 parallel calls. [YAWN] (whispering) Always strip tags like <break time=\"1s\"/> and unknown cues like [CHUCKLE] before synthesis, and decode entities like 100&deg;C cleanly.\n\n```\nsemaphore.acquire(4)\n```\n\nSee docs at https://bulbul-safe.code-host.online for automated clipping checks and zero-leak narration.",
+    text: "<h2>Quarterly Reliability Note &amp; Audio QA</h2>\n\n<b>Status:</b> Live pipelines hit HTTP 429 when firing > 4 parallel calls. [YAWN] (whispering) Always strip tags like <break time=\"1s\"/> and unknown cues like [CHUCKLE] before synthesis, and decode entities like 100&deg;C cleanly.\n\n```\nsemaphore.acquire(4)\n```\n\nSee docs at https://bulbul-safe.code-host.online/docs for automated clipping checks and tag sanitization.",
   },
 ];
 
@@ -207,7 +207,7 @@ function updateSafeToggleUI() {
     if (hint) hint.textContent = "Cleans HTML/tags, chunks <500 chars & checks clipping";
     if (banner) banner.style.display = "none";
     if (note) note.textContent = "(clamped <= 1.5)";
-    if (narrateBtn) narrateBtn.textContent = "Listen to Chapter ->".replace("->", "\u2192");
+    if (narrateBtn) narrateBtn.textContent = "Listen to Chapter \u2192";
   } else {
     btn.textContent = "bulbul-safe: OFF (Raw)";
     btn.classList.remove("is-on");
@@ -222,6 +222,15 @@ function updateSafeToggleUI() {
 
 function announce(msg) {
   el("ariaLive").textContent = msg;
+}
+
+async function parseJsonSafe(res) {
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    return await res.json();
+  }
+  const text = await res.text();
+  return { ok: false, error: text.trim() || `HTTP ${res.status}` };
 }
 
 function escapeHtml(s) {
@@ -313,27 +322,32 @@ async function loadVoices(preferredLang, query = "") {
       params.set("lang", preferredLang);
     }
   }
-  const res = await fetch(`/api/voices?${params.toString()}`);
-  const data = await res.json();
-  allVoices = data.voices || [];
-  el("voiceCount").textContent = String(data.count || 0);
+  try {
+    const res = await fetch(`/api/voices?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    allVoices = data.voices || [];
+    el("voiceCount").textContent = String(data.count || 0);
 
-  const sel = el("voiceSelect");
-  sel.innerHTML = "";
-  const useHinglishRec =
-    !query.trim() &&
-    preferredLang === "hi-IN" &&
-    el("styleSelect").value === "hinglish" &&
-    data.recommended_hinglish_reader;
-  const rec = useHinglishRec ? data.recommended_hinglish_reader : data.recommended_reader;
-  allVoices.forEach((v) => {
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = prettyVoice(v, rec && v.id === rec);
-    opt.title = v.id;
-    if (rec && v.id === rec) opt.selected = true;
-    sel.appendChild(opt);
-  });
+    const sel = el("voiceSelect");
+    sel.innerHTML = "";
+    const useHinglishRec =
+      !query.trim() &&
+      preferredLang === "hi-IN" &&
+      el("styleSelect").value === "hinglish" &&
+      data.recommended_hinglish_reader;
+    const rec = useHinglishRec ? data.recommended_hinglish_reader : data.recommended_reader;
+    allVoices.forEach((v) => {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = prettyVoice(v, rec && v.id === rec);
+      opt.title = v.id;
+      if (rec && v.id === rec) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  } catch (err) {
+    el("narrateStatus").textContent = `Could not load voices (${err.message}).`;
+  }
 }
 
 async function previewVoice() {
@@ -350,7 +364,7 @@ async function previewVoice() {
       headers: getHeaders(),
       body: JSON.stringify({ speaker, language_code }),
     });
-    const data = await res.json();
+    const data = await parseJsonSafe(res);
     if (!data.ok) {
       el("narrateStatus").textContent = `Preview failed: ${data.error}`;
       return;
@@ -431,7 +445,7 @@ function exportOfflineStudyPack() {
   ${
     bullets.length || cards.length
       ? `<div class="card">
-          <h2>Summary &amp; Active-Recall Flashcards</h2>
+          <h2>Summary &amp; Study Flashcards</h2>
           <ul>${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
           ${cards.map((c) => `<details><summary>${escapeHtml(c.q)}</summary><p>${escapeHtml(c.a)}</p></details>`).join("")}
         </div>`
@@ -518,7 +532,7 @@ async function handleUploadedFile(file) {
           language: el("sourceLang").value,
         }),
       });
-      const parsed = await res.json();
+      const parsed = await parseJsonSafe(res);
       if (!parsed.ok) {
         el("narrateStatus").textContent = `Document AI error: ${parsed.error}`;
         announce(`Document extraction failed: ${parsed.error}`);
@@ -583,7 +597,7 @@ async function narrateChapter() {
         bulbul_safe: bulbulSafeEnabled,
       }),
     });
-    const data = await res.json();
+    const data = await parseJsonSafe(res);
     if (!data.ok) {
       status.textContent = `Error: ${data.error}`;
       announce(`Error: ${data.error}`);
@@ -599,7 +613,7 @@ async function narrateChapter() {
               <button id="rerunSafeBtn" class="btn btn-primary btn-compact" type="button">Re-run with bulbul-safe ON</button>
             </div>
             <p style="margin:8px 0 0;font-size:0.88em;color:var(--err);">${escapeHtml(data.error)}</p>
-            <p class="muted" style="margin:6px 0 0;">This is the exact failure mode <code>bulbul-safe</code> guards against automatically.</p>
+            <p class="muted" style="margin:6px 0 0;">Raw mode sent unsanitized text directly to <code>POST /text-to-speech</code> without chunking, concurrency limits, or loudness clamping.</p>
           </div>
         `;
         el("rerunSafeBtn").onclick = () => {
@@ -653,7 +667,7 @@ async function narrateChapter() {
       <div class="book-prose" aria-live="polite">
         <div class="row-between" style="margin-bottom:10px;">
           <span id="activePageFolio" class="book-prose-folio">PAGE 1 OF ${Math.max(1, activeChunks.length)} · ${styleLabel}</span>
-          <span class="pill ${clipPillCls}">${clipSummary}</span>
+          <span class="pill ${clipPillCls}">${escapeHtml(clipSummary)}</span>
         </div>
         <p id="activePageText" class="book-prose-text">${escapeHtml(firstChunk.text)}</p>
         <div class="page-progress" aria-hidden="true"><span id="pageProgressFill" style="width:${100 / Math.max(1, activeChunks.length)}%"></span></div>
@@ -755,7 +769,10 @@ async function narrateChapter() {
 
 async function generateStudyAid() {
   const text = el("chapterInput").value.trim();
-  if (!text) return;
+  if (!text) {
+    el("narrateStatus").textContent = "Add chapter text before generating notes.";
+    return;
+  }
   const btn = el("studyAidBtn");
   const status = el("narrateStatus");
   btn.disabled = true;
@@ -773,7 +790,7 @@ async function generateStudyAid() {
         translation_style: el("styleSelect").value,
       }),
     });
-    const data = await res.json();
+    const data = await parseJsonSafe(res);
     if (!data.ok) {
       el("studyAidOut").innerHTML = `<p class="muted" style="margin:10px 0 0;color:var(--err);">Error: ${escapeHtml(data.error)}</p>`;
       status.textContent = `Study aid error: ${data.error}`;
@@ -784,7 +801,7 @@ async function generateStudyAid() {
     const cards = Array.isArray(lastStudyAid.flashcards) ? lastStudyAid.flashcards : [];
     el("studyAidOut").innerHTML = `
       <div class="card">
-        <h4>Chapter Summary &amp; Active-Recall Flashcards</h4>
+        <h4>Chapter Summary &amp; Flashcards</h4>
         <ul style="margin:6px 0;padding-left:18px;font-size:0.9em;">
           ${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}
         </ul>
@@ -830,7 +847,7 @@ async function submitDoubt({ question = null, audio_base64 = null, audio_mime = 
         translation_style: el("styleSelect").value,
       }),
     });
-    const data = await res.json();
+    const data = await parseJsonSafe(res);
     if (!data.ok) {
       status.textContent = `Error: ${data.error}`;
       return;

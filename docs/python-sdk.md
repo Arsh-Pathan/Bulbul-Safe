@@ -1,0 +1,74 @@
+# Python Companion SDK Guide
+
+[`sdk/python/bulbul_safe.py`](../sdk/python/bulbul_safe.py) is a single-file, zero-dependency implementation using only the Python standard library (`http.client`, `asyncio`, `re`, `wave`, `struct`, `math`, `ssl`).
+
+## Installation
+
+```bash
+pip install ./sdk/python
+```
+
+Or vendor `sdk/python/bulbul_safe.py` directly into your project.
+
+## Parity With Rust `v0.4.0`
+
+| Area | Status |
+|---|---|
+| 224-speaker catalog & `as-IN` -> `bn-IN` routing | Matching |
+| Entity-safe sanitizer & `&lt;emotion&gt;` neutralization | Matching (`fixtures/parity.json`) |
+| Math (`x<y`, `vector<int>`, `a \|\| b`) & editorial bracket (`[sic]`) preservation | Matching (`fixtures/parity.json`) |
+| Indic normalizer (INR, lakh/crore, dates, OTPs, URLs, danda) | Matching |
+| Unicode chunker (`440` pro / `2450` flash, `tag_reserve`, emotion stack) | Matching (`fixtures/parity.json`) |
+| AIMD limiter, shared cooldown outside slot, RFC 9110 `Retry-After` | Matching |
+| 3-state circuit breaker (`CircuitOpenError`) | Matching |
+| Persistent `http.client` pooling, `/text-to-speech/stream` endpoint mode (`SpeakOptions(mode="stream")`) | Matching (buffered response body) |
+| Acoustic DSP (`compute_wer_cer`, `check_duration_anomaly`, Hann crossfade, LUFS) | Partial: Python computes ungated K-weighted LUFS and skips 4x dBTP, `-52 dBFS` trim, zero-crossing alignment, TPDF dither, and `active_speech_ratio` checks (full pipeline lives in Rust) |
+
+## Typed Exceptions
+
+- `BulbulError` — base error class
+- `BulbulAPIError(status, message)` — HTTP error responses from Sarvam
+- `CircuitOpenError(retry_after_ms)` — circuit breaker open fail-fast
+
+## Example
+
+```python
+import asyncio
+from bulbul_safe import BulbulSafeClient, SpeakOptions, list_voices, compute_wer_cer
+
+async def main():
+    voices = list_voices(language="as-IN")
+    print("Assamese speakers:", [v.id for v in voices])
+
+    client = BulbulSafeClient()  # Reads SARVAM_API_KEY
+    res = await client.speak(
+        "<b>Note:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] Water boils at 100&deg;C.",
+        SpeakOptions(
+            language_code="as-IN",
+            loudness=2.2,
+            use_crossfade=True,
+            target_lufs=-16.0,
+        ),
+    )
+    with open("out.wav", "wb") as f:
+        f.write(res.audio)
+
+    sres = await client.speak(
+        "Streaming audio check.",
+        SpeakOptions(mode="stream", language_code="en-IN", output_audio_codec="mp3"),
+    )
+    print("stream bytes:", len(sres.audio))
+
+    metrics = compute_wer_cer("<b>Hello</b> world", "hello world")
+    print(f"WER={metrics.wer:.2f} CER={metrics.cer:.2f}")
+
+asyncio.run(main())
+```
+
+## Running Tests
+
+```bash
+python -m unittest discover -s sdk/python -v
+```
+
+Tests run offline against `fixtures/parity.json` and an ephemeral local `HTTPServer` covering `429` retries, streaming, and circuit breaker recovery.

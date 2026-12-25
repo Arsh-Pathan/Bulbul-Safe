@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>bulbul-safe Docs — SDK, DSP Stitcher &amp; Eval Harness</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css?v=0.4.0" />
+    <link rel="stylesheet" href="/docs.css?v=0.4.0" />
+  </head>
+  <body>
+    <a href="#mainContent" class="skip-link">Skip to documentation</a>
+    <div class="sarvam-aura" aria-hidden="true"></div>
+
+    <header class="topbar" id="siteTopbar">
+      <a class="brand-link" href="/docs">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <path d="M8 1.5L13 3.7V7.8C13 11 10.9 13.5 8 14.5C5.1 13.5 3 11 3 7.8V3.7L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M5.6 8.2L7.3 9.9L10.6 6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span class="wordmark-main">bulbul-safe</span>
+        <span class="wordmark-sub">v0.4.0</span>
+      </a>
+
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="/docs" aria-current="page">Docs</a>
+        <a href="/">Demo App</a>
+        <a href="/demo">Demo Video</a>
+        <a href="https://github.com/Arsh-Pathan/Bulbul-Safe" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="mainContent" class="docs-shell">
+      <section class="docs-hero" aria-label="bulbul-safe overview">
+        <div class="hero-eyebrow">
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+          <span>Unofficial Reliability SDK &amp; Eval Harness</span>
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+        </div>
+        <h1 class="hero-headline">Production guards for bulbul:v4-pro</h1>
+        <p class="hero-subtitle">
+          Input sanitization, Indian text normalization, Unicode-safe Indic chunking,
+          AIMD concurrency control, BS.1770-4 loudness DSP, and CI regression testing in Rust and stdlib Python.
+        </p>
+        <div class="docs-cta-row">
+          <a href="#sandbox" class="btn btn-primary">Try Live Sandbox</a>
+          <a href="/" class="btn btn-secondary">Open DrishtiBook Demo</a>
+          <a href="/demo" class="btn btn-secondary">Watch Demo Video</a>
+        </div>
+      </section>
+
+      <section class="facts-grid" aria-label="Core capabilities">
+        <div class="fact-card">
+          <div class="fact-value">224</div>
+          <div class="fact-label">API-validated Pro voices with as-IN routing</div>
+        </div>
+        <div class="fact-card">
+          <div class="fact-value">10 Probes</div>
+          <div class="fact-label">Live pre-GA evidence with full request IDs</div>
+        </div>
+        <div class="fact-card">
+          <div class="fact-value">BS.1770-4</div>
+          <div class="fact-label">LUFS, 4x true-peak dBTP &amp; 15 ms Hann crossfade</div>
+        </div>
+        <div class="fact-card">
+          <div class="fact-value">Rust + Py</div>
+          <div class="fact-label">Shared parity fixture &amp; zero-dep Python SDK</div>
+        </div>
+      </section>
+
+      <!-- Interactive Sandbox -->
+      <section id="sandbox" class="docs-section" aria-labelledby="sandboxHeading">
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">Live Server Execution</div>
+            <h2 id="sandboxHeading">Sanitizer, Normalizer &amp; Chunker Sandbox</h2>
+            <p class="section-desc">
+              Runs the compiled Rust crate directly via <code>POST /api/sandbox</code>. No API key required.
+            </p>
+          </div>
+          <div class="sandbox-presets" id="sandboxPresets" role="group" aria-label="Sandbox presets"></div>
+        </div>
+
+        <div class="sandbox-controls">
+          <label class="check-label">
+            <span>Max chars</span>
+            <select id="sbMaxChars" aria-label="Maximum characters per chunk">
+              <option value="440" selected>440 (bulbul:v4-pro)</option>
+              <option value="2450">2450 (bulbul:v4-flash)</option>
+              <option value="180">180 (short demo split)</option>
+            </select>
+          </label>
+          <label class="check-label">
+            <input id="sbIndic" type="checkbox" checked />
+            <span>Indic normalizer (INR, dates, OTP)</span>
+          </label>
+          <label class="check-label">
+            <input id="sbTextbook" type="checkbox" checked />
+            <span>STEM symbols (x^2, &deg;C, &ge;)</span>
+          </label>
+          <label class="check-label">
+            <input id="sbCarry" type="checkbox" checked />
+            <span>Carry emotion tags</span>
+          </label>
+          <button id="sbRunBtn" type="button" class="btn btn-primary btn-compact" style="margin-left:auto;">Inspect</button>
+        </div>
+
+        <div class="sandbox-grid">
+          <div class="sandbox-col">
+            <label for="sbInput" class="display-label">Raw Input Text</label>
+            <textarea id="sbInput" class="book-textarea" rows="8"></textarea>
+            <div>
+              <div class="display-label" style="margin-bottom:6px;">Applied Rules (<code>SanitizeEvent</code>)</div>
+              <div id="sbEvents" class="events-wrap"></div>
+            </div>
+          </div>
+
+          <div class="sandbox-col">
+            <div class="row-between">
+              <span class="display-label">Sanitized Output</span>
+              <span id="sbCharMeta" class="char-count">0 chars</span>
+            </div>
+            <div id="sbOutput" class="output-box" aria-live="polite"></div>
+
+            <div class="row-between" style="margin-top:4px;">
+              <span class="display-label">Chunks</span>
+              <span id="sbChunkMeta" class="char-count">0 chunks</span>
+            </div>
+            <div id="sbChunks" class="chunk-cards"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quickstart Tabs -->
+      <section id="quickstart" class="docs-section" aria-labelledby="qsHeading">
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">Integration</div>
+            <h2 id="qsHeading">Quickstart: Rust, Python &amp; CLI</h2>
+            <p class="section-desc">
+              Consistent safety semantics across the Rust library, the stdlib-only Python module, and the CI CLI binary.
+            </p>
+          </div>
+          <div class="docs-tablist" role="tablist" aria-label="SDK examples">
+            <button id="qsTabRust" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="qsPanelRust">Rust SDK</button>
+            <button id="qsTabPython" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="qsPanelPython">Python SDK</button>
+            <button id="qsTabCli" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="qsPanelCli">CLI &amp; CI</button>
+          </div>
+        </div>
+
+        <div id="qsPanelRust" role="tabpanel" aria-labelledby="qsTabRust">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>Cargo.toml &amp; main.rs (bulbul-safe v0.4.0)</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="codeRust" aria-label="Copy Rust example">Copy</button>
+                <span class="copy-status" role="status" aria-live="polite"></span>
+              </span>
+            </div>
+            <pre><code id="codeRust">use bulbul_safe::{BulbulSafeClient, SpeakOptions, list_voices};
+
+#[tokio::main]
+async fn main() -> Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let as_voices = list_voices(Some("as-IN"), None, None);
+    println!("Assamese speakers: {}", as_voices.len());
+
+    let client = BulbulSafeClient::from_env()?;
+    let res = client
+        .speak(
+            "&lt;b&gt;Receipt:&lt;/b&gt; Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] &lt;shout&gt;Paid!&lt;/shout&gt;",
+            &amp;SpeakOptions {
+                language_code: "as-IN".into(), // picks kangkana_as_conversational, routes via bn-IN
+                loudness: 2.2,                 // clamped &lt;= 1.5 before synthesis
+                use_crossfade: true,           // -52 dBFS trim + zero-crossing + 15 ms Hann fade
+                target_lufs: Some(-16.0),      // BS.1770-4 gated loudness + 4x true-peak ceiling
+                ..Default::default()
+            },
+            false,
+        )
+        .await?;
+
+    std::fs::write("out.wav", &amp;res.audio)?;
+    println!(
+        "LUFS={:?} dBTP={:?} p95={}ms circuit={:?}",
+        res.clipping.as_ref().map(|c| c.lufs),
+        res.clipping.as_ref().map(|c| c.true_peak_dbtp),
+        res.telemetry.p95_ms,
+        res.telemetry.circuit_state,
+    );
+    Ok(())
+}</code></pre>
+          </div>
+        </div>
+
+        <div id="qsPanelPython" role="tabpanel" aria-labelledby="qsTabPython" hidden>
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>sdk/python/bulbul_safe.py (zero external dependencies)</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="codePython" aria-label="Copy Python example">Copy</button>
+                <span class="copy-status" role="status" aria-live="polite"></span>
+              </span>
+            </div>
+            <pre><code id="codePython">import asyncio
+from bulbul_safe import BulbulSafeClient, SpeakOptions, compute_wer_cer, list_voices
+
+async def main():
+    print("Gujarati voices:", len(list_voices(language="gu-IN")))
+
+    client = BulbulSafeClient()  # Reads SARVAM_API_KEY
+    res = await client.speak(
+        "&lt;b&gt;Exam Tip:&lt;/b&gt; Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] Water boils at 100&amp;deg;C.",
+        SpeakOptions(language_code="as-IN", loudness=2.2, use_crossfade=True, target_lufs=-16.0),
+    )
+    with open("out.wav", "wb") as f:
+        f.write(res.audio)
+
+    # HTTP /text-to-speech/stream endpoint mode
+    sres = await client.speak(
+        "Hello from bulbul-safe.",
+        SpeakOptions(mode="stream", language_code="en-IN", output_audio_codec="mp3"),
+    )
+    print("stream bytes:", len(sres.audio))
+
+    metrics = compute_wer_cer("water boils at 100 degrees C", "water boils at 100 degrees C")
+    print(f"WER={metrics.wer:.2f} CER={metrics.cer:.2f} reqs={res.request_ids}")
+
+asyncio.run(main())</code></pre>
+          </div>
+        </div>
+
+        <div id="qsPanelCli" role="tabpanel" aria-labelledby="qsTabCli" hidden>
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>bulbul-safe CLI &amp; CI evaluation harness</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="codeCli" aria-label="Copy CLI example">Copy</button>
+                <span class="copy-status" role="status" aria-live="polite"></span>
+              </span>
+            </div>
+            <pre><code id="codeCli"># Dry-run sanitization, Indic normalization, and chunk plan (no API call)
+bulbul-safe speak --text "&lt;b&gt;Tip:&lt;/b&gt; Dr. Rao paid ₹1,25,000 on 14/08/2026." --dry-run --json
+
+# Synthesize from stdin with BS.1770-4 loudness target &amp; Hann crossfade
+echo "Namaste dosto, aaj hum physics padhenge." | bulbul-safe speak - --out lesson.wav --target-lufs -16
+
+# Run golden regression suite (writes eval-report.json, junit.xml &amp; eval-summary.md)
+bulbul-safe eval --suite tests/golden_suite.json --out-dir ./eval-out
+
+# Compare candidate run against a saved baseline (exits non-zero on regression)
+bulbul-safe eval --suite tests/golden_suite.json --compare ./baseline/eval-report.json --fail-on-regression --out-dir ./eval-out
+
+# Benchmark TTFB, RTF &amp; chunk latency percentiles
+bulbul-safe bench --runs 12 --concurrency 4 --json
+
+# Re-run all 10 live pre-GA API probes
+bulbul-safe audit --out audit-evidence.json</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Architecture Diagram -->
+      <section id="architecture" class="docs-section" aria-labelledby="archHeading">
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">System Design</div>
+            <h2 id="archHeading">Request &amp; Audio Pipeline</h2>
+            <p class="section-desc">
+              Every call flows through deterministic pre-flight guards, adaptive transport control, and pure-Rust broadcast DSP.
+            </p>
+          </div>
+        </div>
+
+        <div class="arch-frame">
+          <svg viewBox="0 0 920 156" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="bulbul-safe pipeline: Raw text goes to Sanitizer and Normalizer, then Unicode Chunker, then AIMD Concurrency and Circuit Breaker calling Sarvam bulbul:v4-pro, then DSP Stitcher with BS.1770-4 LUFS and 4x True-Peak, then Eval Harness and WAV output.">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#556adc" />
+              </marker>
+            </defs>
+            <rect x="8" y="28" width="132" height="92" rx="14" fill="#ffffff" stroke="#d4d8e8" stroke-width="1.5" />
+            <text x="74" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#a5460f">01 INPUT</text>
+            <text x="74" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#141414">Raw Text / PDF</text>
+            <text x="74" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#595959">HTML, Indic, STEM</text>
+
+            <line x1="140" y1="74" x2="162" y2="74" stroke="#556adc" stroke-width="1.8" marker-end="url(#arr)" />
+
+            <rect x="166" y="28" width="144" height="92" rx="14" fill="#ffffff" stroke="#a7c0f1" stroke-width="1.5" />
+            <text x="238" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#212191">02 SANITIZE</text>
+            <text x="238" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#141414">Clean &amp; Normalize</text>
+            <text x="238" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#595959">INR, OTP, &amp;lt;tag&amp;gt;</text>
+
+            <line x1="310" y1="74" x2="332" y2="74" stroke="#556adc" stroke-width="1.8" marker-end="url(#arr)" />
+
+            <rect x="336" y="28" width="136" height="92" rx="14" fill="#ffffff" stroke="#a7c0f1" stroke-width="1.5" />
+            <text x="404" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#212191">03 CHUNK</text>
+            <text x="404" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#141414">Indic Boundaries</text>
+            <text x="404" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#595959">440 / 2450 chars</text>
+
+            <line x1="472" y1="74" x2="494" y2="74" stroke="#556adc" stroke-width="1.8" marker-end="url(#arr)" />
+
+            <rect x="498" y="28" width="144" height="92" rx="14" fill="#ffffff" stroke="#f38858" stroke-width="1.5" />
+            <text x="570" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#a5460f">04 TRANSPORT</text>
+            <text x="570" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#141414">AIMD + Breaker</text>
+            <text x="570" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#595959">Max 4, Retry-After</text>
+
+            <line x1="642" y1="74" x2="664" y2="74" stroke="#556adc" stroke-width="1.8" marker-end="url(#arr)" />
+
+            <rect x="668" y="28" width="126" height="92" rx="14" fill="#ffffff" stroke="#a7c0f1" stroke-width="1.5" />
+            <text x="731" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#212191">05 DSP</text>
+            <text x="731" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#141414">LUFS &amp; Crossfade</text>
+            <text x="731" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#595959">4x dBTP, Hann</text>
+
+            <line x1="794" y1="74" x2="816" y2="74" stroke="#556adc" stroke-width="1.8" marker-end="url(#arr)" />
+
+            <rect x="820" y="28" width="92" height="92" rx="14" fill="#1e2033" stroke="#1e2033" stroke-width="1.5" />
+            <text x="866" y="58" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#f9bb9e">06 QA</text>
+            <text x="866" y="79" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="12" font-weight="600" fill="#ffffff">WAV &amp; Eval</text>
+            <text x="866" y="98" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" fill="#c7cee3">WER, JUnit</text>
+          </svg>
+        </div>
+
+        <div class="spec-grid">
+          <div class="spec-card">
+            <h3>Broadcast Loudness &amp; True-Peak</h3>
+            <p>
+              Generalized ITU-R BS.1770-4 K-weighting biquads measure gated integrated LUFS at any sample rate.
+              A 48-tap 4x Kaiser-sinc polyphase FIR filter detects intersample peaks above 0 dBFS before TPDF-dithered normalization.
+            </p>
+          </div>
+          <div class="spec-card">
+            <h3>Crossfaded Chunk Stitching</h3>
+            <p>
+              Trims excess edge silence at -52 dBFS, aligns cut points to zero-crossings, applies a 15 ms raised-cosine Hann crossfade,
+              and inserts punctuation-aware pauses across clause, sentence, and paragraph boundaries.
+            </p>
+          </div>
+          <div class="spec-card">
+            <h3>Regression &amp; CI Evaluation</h3>
+            <p>
+              Scores round-trip ASR via Wagner-Fischer WER/CER, flags 3-gram repetition loops and Modified Z-score duration spikes,
+              and emits JSON, JUnit XML, and Markdown diffs directly from <code>bulbul-safe eval</code>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Audit Evidence Explorer -->
+      <section id="audit" class="docs-section" aria-labelledby="auditHeading">
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">Empirical Field Notes</div>
+            <h2 id="auditHeading">10-Probe Pre-GA Audit Evidence</h2>
+            <p class="section-desc">
+              Loaded live from <code>GET /api/audit-evidence</code> (<code>audit-evidence.json</code>). Every Sarvam <code>request_id</code> is preserved in full.
+            </p>
+          </div>
+          <div class="audit-filters" id="auditFilters" role="group" aria-label="Filter probes">
+            <button type="button" class="chip" data-filter="all" aria-pressed="true">All (10)</button>
+            <button type="button" class="chip" data-filter="guard" aria-pressed="false">Guarded Bugs</button>
+            <button type="button" class="chip" data-filter="limits" aria-pressed="false">Rates &amp; Limits</button>
+            <button type="button" class="chip" data-filter="routing" aria-pressed="false">Routing &amp; Stream</button>
+          </div>
+        </div>
+
+        <div id="auditMeta" class="muted"></div>
+        <div id="probeGrid" class="probe-grid"></div>
+      </section>
+
+      <section class="callout-row" aria-label="Reference application">
+        <div>
+          <h3>See it running in DrishtiBook</h3>
+          <p>An accessible regional-language textbook reader built on top of <code>bulbul-safe</code> across 5 Sarvam AI APIs.</p>
+        </div>
+        <div class="row" style="margin:0;">
+          <a href="/" class="btn btn-primary">Open Demo App</a>
+          <a href="/demo" class="btn btn-secondary">Watch Demo Video</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="sarvam-footer">
+      <div class="footer-brand">bulbul-safe v0.4.0 · Community-built on Sarvam AI (unofficial)</div>
+      <div class="footer-meta">Rust Crate · Python Stdlib SDK · CLI &amp; CI Harness · DrishtiBook Demo</div>
+    </footer>
+
+    <script src="/docs.js?v=0.4.0"></script>
+  </body>
+</html>

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>bulbul-safe Demo Video — Live A/B &amp; DrishtiBook Walkthrough</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css?v=0.4.0" />
+    <link rel="stylesheet" href="/docs.css?v=0.4.0" />
+  </head>
+  <body>
+    <a href="#mainContent" class="skip-link">Skip to demo video</a>
+    <div class="sarvam-aura" aria-hidden="true"></div>
+
+    <header class="topbar" id="siteTopbar">
+      <a class="brand-link" href="/docs">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <path d="M8 1.5L13 3.7V7.8C13 11 10.9 13.5 8 14.5C5.1 13.5 3 11 3 7.8V3.7L8 1.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M5.6 8.2L7.3 9.9L10.6 6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span class="wordmark-main">bulbul-safe</span>
+        <span class="wordmark-sub">v0.4.0</span>
+      </a>
+
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="/docs">Docs</a>
+        <a href="/">Demo App</a>
+        <a href="/demo" aria-current="page">Demo Video</a>
+        <a href="https://github.com/Arsh-Pathan/Bulbul-Safe" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="mainContent" class="docs-shell">
+      <section class="docs-hero" aria-label="Demo video overview">
+        <div class="hero-eyebrow">
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+          <span>1080p Walkthrough · Real bulbul:v4-pro Audio</span>
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+        </div>
+        <h1 class="hero-headline">Hear raw vs guarded synthesis side by side</h1>
+        <p class="hero-subtitle">
+          A 97-second walkthrough featuring real Sarvam <code>bulbul:v4-pro</code> audio, the textbook A/B failure capture,
+          and DrishtiBook running across 5 Sarvam AI APIs.
+        </p>
+      </section>
+
+      <section class="docs-section" aria-label="Video player">
+        <div class="video-stage">
+          <video id="demoVideo" controls playsinline preload="metadata">
+            <source src="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4" type="video/mp4" />
+            Your browser cannot play inline MP4 video.
+            <a href="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4">Download the MP4 directly</a>.
+          </video>
+        </div>
+
+        <div class="row-between">
+          <span class="muted">1920&times;1080 · 30 fps · H.264 / AAC 48 kHz stereo · Hosted on GitHub Releases (v0.4.0)</span>
+          <div class="row" style="margin:0;">
+            <a class="btn btn-secondary btn-compact" href="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4" target="_blank" rel="noopener">Download MP4</a>
+            <a class="btn btn-primary btn-compact" href="/">Try Live App</a>
+          </div>
+        </div>
+
+        <div class="scene-grid" aria-label="Video chapters">
+          <div class="scene-card">
+            <button type="button" class="scene-time" data-seek="0">0:00</button>
+            <div>
+              <h3>Why raw TTS breaks in production</h3>
+              <p>HTML tags, unknown bracket cues, hard PCM clipping, and the 4 in-flight concurrency cap.</p>
+            </div>
+          </div>
+          <div class="scene-card">
+            <button type="button" class="scene-time" data-seek="18">0:18</button>
+            <div>
+              <h3>Real textbook A/B comparison</h3>
+              <p>Same input: <code>&lt;b&gt;Exam Tip:&lt;/b&gt; Water boils at 100&deg;C. [YAWN]</code>. Raw took 13.79s (<code>20261225_63e73175</code>); guarded took 3.89s (<code>20261225_adaefd29</code>).</p>
+            </div>
+          </div>
+          <div class="scene-card">
+            <button type="button" class="scene-time" data-seek="45">0:45</button>
+            <div>
+              <h3>Inside bulbul-safe</h3>
+              <p>Sanitizer, Unicode Indic chunker, AIMD semaphore, 224-voice catalog, and Assamese routing via <code>bn-IN</code>.</p>
+            </div>
+          </div>
+          <div class="scene-card">
+            <button type="button" class="scene-time" data-seek="70">1:10</button>
+            <div>
+              <h3>DrishtiBook demo app</h3>
+              <p>PDF upload via Document AI, Hinglish narration, grounded Q&amp;A with <code>sarvam-105b</code>, and voice doubts via <code>saaras:v3</code>.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="callout-row" aria-label="Next steps">
+        <div>
+          <h3>Explore the SDK &amp; live sandbox</h3>
+          <p>Test text sanitization, Indic normalization, and chunking directly in your browser without an API key.</p>
+        </div>
+        <div class="row" style="margin:0;">
+          <a href="/docs" class="btn btn-primary">Read Docs &amp; Sandbox</a>
+          <a href="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/tag/v0.4.0" class="btn btn-secondary" target="_blank" rel="noopener">Release v0.4.0</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="sarvam-footer">
+      <div class="footer-brand">bulbul-safe v0.4.0 · Community-built on Sarvam AI (unofficial)</div>
+      <div class="footer-meta">Rust Crate · Python Stdlib SDK · CLI &amp; CI Harness · DrishtiBook Demo</div>
+    </footer>
+
+    <script>
+      const topbar = document.getElementById("siteTopbar");
+      if (topbar) {
+        const onScroll = () => topbar.classList.toggle("is-scrolled", window.scrollY > 12);
+        onScroll();
+        window.addEventListener("scroll", onScroll, { passive: true });
+      }
+      const video = document.getElementById("demoVideo");
+      document.querySelectorAll("[data-seek]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (!video) return;
+          video.currentTime = Number(btn.dataset.seek) || 0;
+          video.play().catch(() => {});
+        });
+      });
+    </script>
+  </body>
+</html>

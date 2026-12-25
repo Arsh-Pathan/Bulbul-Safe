@@ -1,30 +1,34 @@
 # Changelog
 
-## [0.3.0] — 2026-12-25
+## v0.4.0 — 2026-12-26
+
+Production hardening release focused on DSP fidelity, transport resilience, CI evaluation, and Rust/Python parity.
 
 ### Added
-- **Sarvam Document AI (`/doc-ai/v1/job/parse`) integration:** New `SarvamCompanionClient::parse_document` (with polling and page/reading-order block sorting), CLI `parse` subcommand, PDF/image support in `bulbul-safe speak`, and `POST /api/parse-document` + **Upload PDF / Photo / Text** in DrishtiBook (`v0.5.0`).
-- **Zero-dependency Python companion SDK (`sdk/python/`):** Stdlib-only `bulbul_safe.py` mirroring the 224-speaker catalog, sanitizer, Indic chunker, `asyncio.Semaphore(4)`, `as-IN` -> `bn-IN` routing, WAV stitcher, and honest clipping telemetry (`5/5` unit tests).
-- **Assamese (`as-IN`) language support:** Added `as-IN` (`অসমীয়া`) to `SUPPORTED_LANGUAGES` (12 total: English + 11 Indian languages) and `recommended_reader("as-IN") == "kangkana_as_conversational"`.
-- **10-probe live audit (`audit-evidence.json`):** Expanded `bulbul-safe audit` with `opus_22050_error`, `stream_32000_cap`, `unicode_500_vs_501_limit`, and `whisper_rms_drift`, recording full un-truncated `request_id`s.
-- **CLI flags:** Exposed `--mode`, `--codec`, `--pitch`, `--dict-id`, and `--translate` on `speak`, printed `request_id`s, and fixed `batch` stem collisions.
+- `src/normalizer.rs`: Indian 2-2-3 lakh/crore number parser, INR currency, percentages, strict `DD/MM/YYYY` dates, abbreviations, OTP/PIN digit spacing, URLs/emails, smart quotes, Devanagari danda normalization, and Bulbul tag masking.
+- `src/dsp.rs`: Arbitrary-sample-rate ITU-R BS.1770-4 K-weighting and gated integrated LUFS, 48-tap 4x Kaiser-sinc polyphase FIR true-peak (`dBTP`), `-52 dBFS` edge-silence trim, zero-crossing alignment, 15 ms Hann crossfade stitching, TPDF-dithered loudness normalization, `spectral_hf_ratio`, and `active_speech_ratio`.
+- `src/eval.rs`: Wagner-Fischer `compute_wer_cer`, 3-gram repetition loop detector, Modified Z-score duration anomaly detector, `EvalSuite` / `EvalReport`, baseline regression diffing, JUnit XML and Markdown emitters, and percentile helpers (`p50`/`p95`/`p99`).
+- `tests/golden_suite.json`: 12 evaluation cases across safety, Indic text normalization, code-mix, chunking, routing, multilingual, and acoustic checks.
+- `fixtures/parity.json`: Shared cross-language test fixture executed by both Rust (`tests/integration.rs`) and Python (`sdk/python/test_bulbul_safe.py`).
+- `bulbul-safe` CLI commands: `eval`, `bench`, `sync-voices`, plus `--dry-run`, `--json`, `--target-lufs`, `--no-crossfade`, `--no-normalize`, `--no-sanitize`, and stdin (`-`) support on `speak`.
+- `sdk/python/pyproject.toml`: Stdlib-only Python packaging metadata matching `v0.4.0`.
+- `docs/` engineering documentation: `architecture.md`, `dsp-and-eval.md`, `rust-sdk.md`, `python-sdk.md`, `cli-and-ci.md`.
+- DrishtiBook routes `/docs` (documentation, live `POST /api/sandbox` inspector, and `GET /api/audit-evidence` explorer) and `/demo` (inline walkthrough video player).
+- Optional Cargo feature `companion` (`default = ["companion"]`) so core TTS users can compile with `--no-default-features` without `multipart`.
+
+### Changed
+- `src/sanitizer.rs`: Structured `SanitizeEvent` output, entity decoding before HTML stripping with `&lt;emotion&gt;` neutralization, allowlist-based HTML/SSML stripping (preserves `x<y`, `vector<int>`, `a || b`, `[sic]`, `[Note]`, `[1]`).
+- `src/chunker.rs`: `BoundaryKind` metadata, model-aware limits (`440` for `v4-pro`, `2450` for `v4-flash`), token-safe splitting that keeps embedded `<emotion>` and `[SOUND]` tags intact, top-active-emotion carry-over so nested stacks stay within `max_chars`, orphan closing tag suppression, Urdu full-stop (`۔`) handling, and abbreviation/decimal/list guards.
+- `src/client.rs`: AIMD adaptive concurrency limiter with shared cooldown outside the permit slot, RFC 9110 `Retry-After` (seconds and HTTP-date), full-jitter backoff on `429|502|503|504`, 3-state circuit breaker (`BulbulError::CircuitOpen`), `JoinSet` sibling cancellation, finite/codec/empty-audio validation, and `TelemetrySummary` percentiles (`ttfb_p50`/`p95`, `rtf_p50`/`p95`).
+- `src/wav.rs`: Strict `wFormatTag == 1`, non-zero rate/channel checks, `bits_per_sample == 16` verification across all chunks, odd-PCM rejection, and expanded `ClippingReport` (`raw_true_peak_dbtp`, `true_peak_dbtp`, `raw_lufs`, `lufs`, `dc_offset`, `active_speech_ratio`, `spectral_hf_ratio`).
+- `src/sarvam.rs`: Unified retry helper honoring `Retry-After`, sticky `mayura:v1` -> `sarvam-translate:v1` fallback on `400|422`, and Document AI running header/footer/page-number skipping.
+- `sdk/python/bulbul_safe.py`: Parity with `v0.4.0` for the 224-voice catalog, entity/math-safe sanitizer, Indic normalizer, Unicode chunker, `http.client` pooling, `/text-to-speech/stream` mode, typed errors, AIMD + circuit breaker, finite-number validation, ungated K-weighted LUFS + Hann crossfade, and `compute_wer_cer`. (Full BS.1770-4 gated LUFS, 4x true-peak `dBTP`, edge-silence trim, zero-crossing alignment, and TPDF dithering run in Rust.)
+- `examples/drishtibook/main.rs`: Bounded FIFO `SessionCache`, aligned `10 MiB` upload / `15 MiB` body limits, upstream HTTP status forwarding, no double-sanitization before translation, and neutral raw-mode default speaker.
+- `Dockerfile`: Builds both `bulbul-safe` CLI and `drishtibook`, copies `audit-evidence.json`, runs as non-root `appuser`, and defines a `/api/health` check.
+- `.github/workflows/ci.yml`: Runs `cargo fmt --check`, `--no-default-features`, `clippy -D warnings`, `cargo test --all-targets`, release CLI build, and Python `unittest`.
 
 ### Fixed
-- **Shared `Semaphore(4)` in DrishtiBook:** Moved `BulbulSafeClient` and `SarvamCompanionClient` into `AppState` (plus bounded per-key session cache and `12,000`-char chapter limit) so concurrent requests cannot bypass the 4 in-flight cap.
-- **Honest DSP clipping telemetry:** `speak()` now inspects raw upstream WAV peaks **before** applying the `-0.8 dBFS` output headroom ceiling and preserves `raw_peak` and `raw_clipped_samples` on `ClippingReport`; added `bits_per_sample == 16` check (`WavError::UnsupportedBitDepth`).
-- **Raw A/B bypass fairness:** Uses `"language_code"`, sends `pitch: 0.0` and `speech_sample_rate: 22050`, forwards real API `warnings`, and bypasses retry/chunking helpers on translate.
-- **Assamese default voice bug:** Resolved `recommended_reader("as-IN")` before rewriting `as-IN` -> `bn-IN`.
-- **Multi-chunk non-WAV concat:** Switches multi-chunk synthesis to WAV instead of raw-concatenating MP3/OPUS headers.
-- **Sanitizer edge cases:** Strips HTML comments and `<!DOCTYPE>`, replaces `|` only on table lines, decodes `&deg;`/`&le;`/`&ge;` before STEM normalization and `&lt;`/`&gt;`/numeric entities after tag stripping, and preserves prose adjectives like `(soft)`.
-- **Companion retries & `Retry-After` cap:** Added `[400, 900]` ms retries to `chat()` and `transcribe()`, `॥` + char-boundary fallback splitting in `translate_with_style()`, and capped `Retry-After` sleeps at `10s`.
-- **DrishtiBook UI & reproducibility:** Fixed `/api/preview-voice` `"speaker"` response, Spacebar resume tracking, Safari `MediaRecorder` MIME negotiation, `URL.revokeObjectURL` cleanup, stale `#voiceSearch` clearing on sample clicks, bumped `max_tokens` for Indic JSON, added explicit `"Community-built on Sarvam AI (unofficial)"` attribution, committed `Cargo.lock`, switched `Dockerfile` to `--release`, and removed the unused `examples/drishtibook-demo/` shell.
-
-## [0.2.0] — 2026-12-25
-
-### Added
-- Authoritative 224-speaker catalog for `bulbul:v4-pro` (`src/voices.rs`).
-- Unicode-safe Indic sentence/clause chunker with active emotion tag carry-over (`src/chunker.rs`).
-- Pure-Rust 16-bit PCM WAV stitcher, headroom ceiling, and clipping inspector (`src/wav.rs`).
-- `mayura:v1` (`code-mixed` Hinglish / `modern-colloquial`) and `sarvam-translate:v1` translation helper (`src/sarvam.rs`).
-- DrishtiBook open-book web UI with live `bulbul-safe: ON/OFF` toggle, Warm Paper mode, High Contrast mode, and Sarvam.ai flagship light theme.
-- GitHub Actions CI (`fmt`, `clippy -D warnings`, `test`, release build).
+- Escaped HTML entities (`&lt;angry&gt;`) could previously turn into live emotion tags after unescaping.
+- Chunker token splitting could previously bisect embedded closing tags such as `</whisper>`.
+- Word-error-rate alignment now strips HTML tags before computing edit distance.
+- DrishtiBook session cache no longer clears all active users when exceeding 64 keys.
