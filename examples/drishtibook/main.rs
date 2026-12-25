@@ -427,7 +427,19 @@ async fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
 
-    let static_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/drishtibook/static");
+    let static_dir = std::env::var("STATIC_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| {
+            let local = PathBuf::from("examples/drishtibook/static");
+            local.is_dir().then_some(local)
+        })
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/drishtibook/static")
+        });
     let state = AppState {
         default_api_key: default_api_key.clone(),
     };
@@ -440,17 +452,18 @@ async fn main() {
         .route("/api/study-aid", post(study_aid))
         .route("/api/doubt", post(doubt))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
-        .fallback_service(ServeDir::new(static_dir))
+        .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let key_note = if default_api_key.is_empty() {
         "not set in .env (enter via API Key button)"
     } else {
         "loaded from .env"
     };
     println!("\n  DrishtiBook (powered by bulbul-safe Rust SDK)");
-    println!("  Listening on  http://localhost:{port}");
+    println!("  Listening on  http://{addr}");
+    println!("  Static dir:   {}", static_dir.display());
     println!("  SARVAM_API_KEY: {key_note}");
     println!("  Products: bulbul:v4-pro | sarvam-translate:v1 | sarvam-105b | saaras:v3\n");
 
