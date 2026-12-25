@@ -13,8 +13,13 @@ pub mod voices;
 pub mod wav;
 
 pub use chunker::{ChunkOptions, TextChunk, chunk_text};
-pub use client::{ApiMode, BulbulError, BulbulSafeClient, ChunkReport, ClientConfig, SpeakOptions, SpeakResult};
-pub use sanitizer::{SanitizeOptions, SanitizedText, sanitize_for_bulbul};
+pub use client::{
+    ApiMode, BulbulError, BulbulSafeClient, ChunkReport, ClientConfig, SpeakOptions, SpeakResult,
+};
+pub use sanitizer::{SanitizeOptions, SanitizedText, sanitize_for_bulbul, strip_bulbul_tags};
 pub use sarvam::{SarvamCompanionClient, TranscribeResult};
-pub use voices::{PRO_SPEAKERS, SUPPORTED_LANGUAGES, VoiceInfo, is_valid_pro_speaker, list_voices, recommended_reader};
-pub use wav::{ClippingReport, inspect_wav_clipping, stitch_wav_buffers};
+pub use voices::{
+    PRO_SPEAKERS, SUPPORTED_LANGUAGES, VoiceInfo, is_valid_pro_speaker, list_voices,
+    recommended_reader,
+};
+pub use wav::{ClippingReport, apply_headroom_ceiling, inspect_wav_clipping, stitch_wav_buffers};

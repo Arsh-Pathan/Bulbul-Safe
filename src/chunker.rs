@@ -1,8 +1,9 @@
 //! Unicode-safe smart sentence chunker for `bulbul:v4-pro` (500-character limit).
 //!
-//! Splits Indic & English prose cleanly on paragraph/sentence boundaries
-//! (including Devanagari danda `।` and double danda `॥`) and re-injects active
-//! emotion tags onto continuation chunks to counter documented emotion decay.
+//! Splits Indic & English prose cleanly on paragraph, sentence (`.`, `!`, `?`,
+//! Devanagari danda `।`, double danda `॥`), and clause (`,`, `;`, `:`, `—`)
+//! boundaries, and re-injects active emotion tags onto continuation chunks to
+//! counter documented emotion decay.
 
 use crate::sanitizer::VALID_EMOTION_TAGS;
 use regex::Regex;
@@ -64,7 +65,32 @@ fn split_sentences(text: &str) -> Vec<String> {
     sentences
 }
 
-fn split_oversized(unit: &str, limit: usize) -> Vec<String> {
+/// First attempt clause-level splits (`,`, `;`, `:`, `—`) before word splits so
+/// long run-on textbook sentences still pause at natural breathing points.
+fn split_clauses(unit: &str) -> Vec<String> {
+    let mut clauses = Vec::new();
+    let mut buf = String::new();
+    let chars: Vec<char> = unit.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        buf.push(c);
+        let is_clause = matches!(c, ',' | ';' | ':' | '—');
+        let next_is_space = chars.get(i + 1).is_some_and(|n| n.is_whitespace());
+        if is_clause && next_is_space {
+            let t = buf.trim();
+            if !t.is_empty() {
+                clauses.push(t.to_string());
+            }
+            buf.clear();
+        }
+    }
+    let rem = buf.trim();
+    if !rem.is_empty() {
+        clauses.push(rem.to_string());
+    }
+    clauses
+}
+
+fn split_by_words(unit: &str, limit: usize) -> Vec<String> {
     if unit.chars().count() <= limit {
         return vec![unit.to_string()];
     }
@@ -89,7 +115,6 @@ fn split_oversized(unit: &str, limit: usize) -> Vec<String> {
             if word.chars().count() <= limit {
                 cur.push_str(word);
             } else {
-                // Hard Unicode character slice for pathological single tokens
                 let mut slice = String::new();
                 for ch in word.chars() {
                     slice.push(ch);
@@ -108,6 +133,47 @@ fn split_oversized(unit: &str, limit: usize) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+fn split_oversized(unit: &str, limit: usize) -> Vec<String> {
+    if unit.chars().count() <= limit {
+        return vec![unit.to_string()];
+    }
+    let clauses = split_clauses(unit);
+    if clauses.len() > 1 {
+        let mut merged = Vec::new();
+        let mut cur = String::new();
+        for clause in clauses {
+            if clause.chars().count() > limit {
+                if !cur.is_empty() {
+                    merged.push(std::mem::take(&mut cur));
+                }
+                merged.extend(split_by_words(&clause, limit));
+                continue;
+            }
+            let next_len = if cur.is_empty() {
+                clause.chars().count()
+            } else {
+                cur.chars().count() + 1 + clause.chars().count()
+            };
+            if next_len <= limit {
+                if !cur.is_empty() {
+                    cur.push(' ');
+                }
+                cur.push_str(&clause);
+            } else {
+                if !cur.is_empty() {
+                    merged.push(cur);
+                }
+                cur = clause;
+            }
+        }
+        if !cur.is_empty() {
+            merged.push(cur);
+        }
+        return merged;
+    }
+    split_by_words(unit, limit)
 }
 
 fn track_emotion_after(chunk: &str, prev: Option<String>) -> Option<String> {
@@ -143,7 +209,7 @@ fn starts_with_emotion(chunk: &str) -> Option<String> {
 /// Split long text into Unicode-safe chunks guaranteed `<= max_chars`.
 pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
     let max_chars = opts.max_chars.clamp(60, 485);
-    let tag_reserve = 14; // Reserve space for "<confused> "
+    let tag_reserve = 14;
     let effective_max = max_chars.saturating_sub(tag_reserve).max(40);
 
     let units: Vec<String> = split_sentences(text)
@@ -214,10 +280,33 @@ mod tests {
     #[test]
     fn enforces_indic_unicode_char_limit_and_splits_on_danda() {
         let hindi = "नमस्ते भारत। यह एक लंबा अध्याय है। ".repeat(25);
-        let chunks = chunk_text(&hindi, &ChunkOptions { max_chars: 300, carry_emotion: true });
+        let chunks = chunk_text(
+            &hindi,
+            &ChunkOptions {
+                max_chars: 300,
+                carry_emotion: true,
+            },
+        );
         assert!(chunks.len() >= 3);
         for c in &chunks {
             assert!(c.chars <= 300, "chunk exceeded 300 chars: {}", c.chars);
+        }
+    }
+
+    #[test]
+    fn splits_long_run_on_sentence_at_clause_boundaries() {
+        let run_on = "First long clause with commas, second clause explaining thermodynamics in detail, third clause describing entropy and heat transfer, fourth clause wrapping up the chapter smoothly";
+        let chunks = chunk_text(
+            run_on,
+            &ChunkOptions {
+                max_chars: 95,
+                carry_emotion: false,
+            },
+        );
+        assert!(chunks.len() >= 2);
+        assert!(chunks[0].text.ends_with(','));
+        for c in &chunks {
+            assert!(c.chars <= 95);
         }
     }
 
@@ -227,7 +316,13 @@ mod tests {
             "<whisper>First quiet sentence here. {} Second quiet sentence continues.</whisper>",
             "More whispered words. ".repeat(12)
         );
-        let chunks = chunk_text(&s, &ChunkOptions { max_chars: 140, carry_emotion: true });
+        let chunks = chunk_text(
+            &s,
+            &ChunkOptions {
+                max_chars: 140,
+                carry_emotion: true,
+            },
+        );
         assert!(chunks.len() >= 2);
         assert!(chunks[1].text.starts_with("<whisper>"));
         assert_eq!(chunks[1].emotion, "whisper");
