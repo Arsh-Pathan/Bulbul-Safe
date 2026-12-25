@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bulbul-safe"
+version = "0.4.0"
+description = "Unofficial stdlib-only Python SDK, DSP stitcher, and evaluation helpers for Sarvam AI bulbul:v4-pro TTS."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["sarvam-ai", "tts", "speech", "indian-languages", "testing"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Arsh-Pathan/Bulbul-Safe"
+Documentation = "https://bulbul-safe.code-host.online/docs"
+
+[tool.setuptools]
+py-modules = ["bulbul_safe"]

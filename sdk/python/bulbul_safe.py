@@ -1,33 +1,38 @@
-"""Zero-dependency Python companion SDK for Sarvam AI `bulbul:v4-pro` TTS.
+"""Stdlib-only Python SDK and evaluation helpers for Sarvam AI bulbul:v4-pro TTS.
 
-Mirrors the core reliability guards of the `bulbul-safe` Rust crate using only
-the Python standard library (`asyncio`, `urllib`, `wave`, `struct`, `re`):
-- Verified 224-speaker Pro catalog + 12 languages (English + 11 Indian languages)
-- HTML/comment/DOCTYPE/Markdown/unknown-[BRACKET] sanitizer & STEM expansion
-- Unicode-safe Indic sentence/clause chunker (`<= 440` chars, `|`/`।`/`॥`, emotion carry-over)
-- `asyncio.Semaphore(4)` concurrency cap + `429`/`503`/`504` exponential backoff (`Retry-After` capped at 10s)
-- Automatic `as-IN` -> `bn-IN` routing (selecting `kangkana_as_conversational` before rewrite)
-- Loudness clamping (`<= 1.5`), `dict_id` validation, OPUS/Stream sample-rate guards
-- Pure-stdlib 16-bit PCM WAV stitching and honest pre/post-ceiling clipping telemetry
+Matches the Rust `bulbul-safe` v0.4.0 core using only the Python standard library:
+- 224 verified Pro speaker IDs across English + 11 Indian languages
+- Entity-before-strip HTML/SSML/Markdown sanitizer (preserves math `<`/`>`, `||`, `[sic]`)
+- Indian numbering (lakh/crore), INR currency, DD/MM/YYYY date, OTP, URL, and danda normalizer
+- Unicode-safe sentence/clause/token chunker with tag-reserve, abbreviation guards, and tag stack
+- Real `/text-to-speech/stream` support and persistent HTTP/HTTPS connection pooling
+- AIMD adaptive concurrency limiter, shared cooldown outside slot, RFC 9110 Retry-After,
+  3-state circuit breaker, and sibling task cancellation on error
+- Pure-stdlib ITU-R BS.1770-4 loudness (LUFS), edge-silence trim, and Hann crossfade stitching
+- Wagner-Fischer WER/CER and Modified Z-score duration anomaly checks
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import email.utils
 import html
+import http.client
 import io
 import json
 import math
 import os
+import random
 import re
 import struct
+import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 import wave
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_BASE_URL = "https://api.sarvam.ai"
 
@@ -44,6 +49,17 @@ VALID_EMOTION_TAGS = (
 
 VALID_SOUND_TAGS = ("LAUGH", "CRY", "SIGH", "COUGH")
 
+_HTML_SSML_TAGS = frozenset({
+    "b", "i", "u", "s", "em", "strong", "small", "sub", "sup", "p", "br", "hr", "div", "span",
+    "h1", "h2", "h3", "h4", "h5", "h6", "a", "img", "ul", "ol", "li", "dl", "dt", "dd", "table",
+    "thead", "tbody", "tfoot", "tr", "th", "td", "code", "pre", "blockquote", "section", "article",
+    "header", "footer", "nav", "main", "aside", "figure", "figcaption", "script", "style", "meta",
+    "link", "head", "body", "html", "title", "label", "input", "button", "select", "option",
+    "textarea", "form", "mark", "kbd", "samp", "var", "abbr", "cite", "q", "del", "ins",
+    "speak", "break", "prosody", "emphasis", "say-as", "audio", "phoneme", "voice", "mstts",
+    "lexicon", "lookup", "amazon",
+})
+
 SUPPORTED_LANGUAGES: List[Dict[str, object]] = [
     {"code": "en-IN", "tag": "en", "name": "English (India)", "native": "English", "native_pro_voices": True, "note": None},
     {"code": "hi-IN", "tag": "hi", "name": "Hindi", "native": "हिन्दी", "native_pro_voices": True, "note": None},
@@ -55,8 +71,8 @@ SUPPORTED_LANGUAGES: List[Dict[str, object]] = [
     {"code": "as-IN", "tag": "as", "name": "Assamese", "native": "অসমীয়া", "native_pro_voices": True, "note": "Auto-routed via bn-IN for bulbul:v4-pro"},
     {"code": "gu-IN", "tag": "gu", "name": "Gujarati", "native": "ગુજરાતી", "native_pro_voices": True, "note": None},
     {"code": "pa-IN", "tag": "pa", "name": "Punjabi", "native": "ਪੰਜਾਬੀ", "native_pro_voices": True, "note": None},
-    {"code": "ml-IN", "tag": "ml", "name": "Malayalam", "native": "മലയാളം", "native_pro_voices": False, "note": "Cross-voice fallback on bulbul:v4-pro"},
-    {"code": "od-IN", "tag": "od", "name": "Odia", "native": "ଓଡ଼ିଆ", "native_pro_voices": False, "note": "Cross-voice fallback on bulbul:v4-pro"},
+    {"code": "ml-IN", "tag": "ml", "name": "Malayalam", "native": "മലയാളം", "native_pro_voices": False, "note": "Hindi fallback roopa_hi_narration"},
+    {"code": "od-IN", "tag": "od", "name": "Odia", "native": "ଓଡ଼ିଆ", "native_pro_voices": False, "note": "Hindi fallback roopa_hi_narration"},
 ]
 
 PRO_SPEAKERS: Tuple[str, ...] = (
@@ -288,110 +304,106 @@ PRO_SPEAKERS: Tuple[str, ...] = (
 
 _PRO_SPEAKER_SET = frozenset(PRO_SPEAKERS)
 _DICT_ID_RE = re.compile(r"^p_[A-Za-z0-9]{4,}$")
-_CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\r?\n.*?```", re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\r?\n.*?```|```[^`\n]+```", re.DOTALL)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE[^>]*>", re.IGNORECASE)
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style)[^>]*>.*?</(script|style)>", re.IGNORECASE | re.DOTALL)
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:-]+\|[\s|:-]*$", re.MULTILINE)
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
-_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`")
+_MD_BLOCKQUOTE_RE = re.compile(r"^>\s+", re.MULTILINE)
+_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|`([^`]+)`")
+_MD_ITALIC_RE = re.compile(r"(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)")
 _MD_BULLET_RE = re.compile(r"^\s*[-*•]\s+", re.MULTILINE)
 _PAREN_DIR_RE = re.compile(r"\(([A-Za-z][A-Za-z\s]{1,22})\)")
-_ANGLE_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)([^>]*)>")
-_BRACKET_TAG_RE = re.compile(r"\[(/?)([A-Za-z][A-Za-z\s_-]{0,24})\]")
-_POWER_RE = re.compile(r"\b([A-Za-z0-9]+)\^([0-9]+)\b")
+_ANGLE_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_:-]*)([^>]*)>")
+_VALID_ANGLE_RE = re.compile(r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>", re.IGNORECASE)
+_VALID_BRACKET_RE = re.compile(r"\[(?:LAUGH|CRY|SIGH|COUGH)\]", re.IGNORECASE)
+_BRACKET_TAG_RE = re.compile(r"\[(/?)([A-Za-z0-9][A-Za-z0-9\s_-]{0,24})\]")
+_POWER_RE = re.compile(r"([A-Za-z0-9]+)\^(-?[A-Za-z0-9]+)")
 _SPACES_RE = re.compile(r"[ \t]+")
 _NEWLINES_RE = re.compile(r"\n{3,}")
+_TOKEN_RE = re.compile(r"</?[a-zA-Z]+>|\[[A-Z]+\]|\S+")
+
+_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:/[^\s)]*)?")
+_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(?:is\s*|:|-)?\s*([0-9]{4,8})\b")
+_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.?\s*|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+_DATE_RE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b")
+_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.\s*|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
+_REPEATED_PUNCT_RE = re.compile(r"([!?।]){2,}|[!?]{2,}")
 
 _EMOTION_ALIASES = {
-    "excited": "happy",
-    "joy": "happy",
-    "joyful": "happy",
-    "cheerful": "happy",
-    "nervous": "fear",
-    "scared": "fear",
-    "afraid": "fear",
-    "furious": "angry",
-    "mad": "angry",
-    "soft": "whisper",
-    "whispering": "whisper",
-    "hushed": "whisper",
-    "yell": "shout",
-    "scream": "shout",
-    "screaming": "shout",
-    "shouting": "shout",
-    "grief": "sad",
-    "crying": "sad",
-    "puzzled": "confused",
+    "excited": "happy", "joy": "happy", "joyful": "happy", "cheerful": "happy",
+    "nervous": "fear", "scared": "fear", "afraid": "fear", "furious": "angry",
+    "mad": "angry", "soft": "whisper", "whispering": "whisper", "hushed": "whisper",
+    "yell": "shout", "scream": "shout", "screaming": "shout", "shouting": "shout",
+    "grief": "sad", "crying": "sad", "puzzled": "confused",
 }
-
 _SOUND_ALIASES = {
-    "giggle": "LAUGH",
-    "giggles": "LAUGH",
-    "chuckle": "LAUGH",
-    "chuckles": "LAUGH",
-    "laughs": "LAUGH",
-    "laughing": "LAUGH",
-    "laugh": "LAUGH",
-    "sob": "CRY",
-    "sobs": "CRY",
-    "weep": "CRY",
-    "weeps": "CRY",
-    "cries": "CRY",
-    "cry": "CRY",
-    "sighs": "SIGH",
-    "sighing": "SIGH",
-    "sigh": "SIGH",
-    "coughs": "COUGH",
-    "coughing": "COUGH",
-    "cough": "COUGH",
+    "giggle": "LAUGH", "giggles": "LAUGH", "chuckle": "LAUGH", "chuckles": "LAUGH",
+    "laughs": "LAUGH", "laughing": "LAUGH", "laugh": "LAUGH",
+    "sob": "CRY", "sobs": "CRY", "weep": "CRY", "weeps": "CRY", "cries": "CRY", "cry": "CRY",
+    "sighs": "SIGH", "sighing": "SIGH", "sigh": "SIGH",
+    "coughs": "COUGH", "coughing": "COUGH", "cough": "COUGH",
 }
-
 _PAREN_DIRECTIONS = {
-    "whispering": ("whisper", False),
-    "hushed": ("whisper", False),
-    "shouting": ("shout", False),
-    "screaming": ("shout", False),
-    "crying": ("sad", False),
-    "laugh": ("LAUGH", True),
-    "laughs": ("LAUGH", True),
-    "laughing": ("LAUGH", True),
-    "giggle": ("LAUGH", True),
-    "giggles": ("LAUGH", True),
-    "chuckle": ("LAUGH", True),
-    "chuckles": ("LAUGH", True),
-    "sob": ("CRY", True),
-    "sobs": ("CRY", True),
-    "weep": ("CRY", True),
-    "weeps": ("CRY", True),
-    "cry": ("CRY", True),
-    "cries": ("CRY", True),
-    "sigh": ("SIGH", True),
-    "sighs": ("SIGH", True),
-    "sighing": ("SIGH", True),
-    "cough": ("COUGH", True),
-    "coughs": ("COUGH", True),
-    "coughing": ("COUGH", True),
+    "whispering": ("whisper", False), "hushed": ("whisper", False),
+    "shouting": ("shout", False), "screaming": ("shout", False), "crying": ("sad", False),
+    "laugh": ("LAUGH", True), "laughs": ("LAUGH", True), "laughing": ("LAUGH", True),
+    "giggle": ("LAUGH", True), "giggles": ("LAUGH", True), "chuckle": ("LAUGH", True), "chuckles": ("LAUGH", True),
+    "sob": ("CRY", True), "sobs": ("CRY", True), "weep": ("CRY", True), "weeps": ("CRY", True), "cry": ("CRY", True), "cries": ("CRY", True),
+    "sigh": ("SIGH", True), "sighs": ("SIGH", True), "sighing": ("SIGH", True),
+    "cough": ("COUGH", True), "coughs": ("COUGH", True), "coughing": ("COUGH", True),
 }
-
+_ABBREV_WORDS = frozenset({
+    "dr", "mr", "mrs", "ms", "prof", "rs", "st", "fig", "no", "vs", "jr", "sr",
+    "e.g", "i.e", "etc", "vol", "ch", "sec", "approx",
+})
+_PROSE_BRACKETS = frozenset({"sic", "note", "ref", "refs", "citation needed", "ed", "eds", "sic.", "a", "b", "c", "d"})
+_VOCAL_BRACKETS = frozenset({
+    "yawn", "sneeze", "cough", "applause", "music", "pause", "silence", "gasp",
+    "snort", "chuckle", "giggle", "groan", "grunt", "cheering", "laughter",
+})
 _STEM_REPLACEMENTS = (
-    ("≤", " less than or equal to "),
-    ("≥", " greater than or equal to "),
-    ("≠", " not equal to "),
-    ("≈", " approximately equal to "),
-    ("±", " plus or minus "),
-    ("×", " times "),
-    ("÷", " divided by "),
-    ("→", " gives "),
-    ("⇒", " implies "),
-    ("²", " squared"),
-    ("³", " cubed"),
-    ("√", " square root of "),
-    ("∞", " infinity "),
-    ("°C", " degrees Celsius"),
-    ("°F", " degrees Fahrenheit"),
+    ("≤", " less than or equal to "), ("≥", " greater than or equal to "),
+    ("≠", " not equal to "), ("≈", " approximately equal to "),
+    ("±", " plus or minus "), ("×", " times "), ("÷", " divided by "),
+    ("→", " gives "), ("⇒", " implies "), ("²", " squared "), ("³", " cubed "),
+    ("√", " square root of "), ("∞", " infinity "),
+    ("°C", " degrees Celsius "), ("°F", " degrees Fahrenheit "),
 )
+_LANG_MAP = {
+    "english": "en", "hindi": "hi", "hinglish": "enhi", "marathi": "mr",
+    "tamil": "ta", "telugu": "te", "kannada": "kn", "bengali": "bn",
+    "bangla": "bn", "gujarati": "gu", "punjabi": "pa", "assamese": "as",
+}
+_ONES = (
+    "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen",
+)
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+class BulbulError(RuntimeError):
+    """Base error raised by bulbul-safe."""
+
+
+class BulbulAPIError(BulbulError):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+        self.message = message
+
+
+class CircuitOpenError(BulbulError):
+    def __init__(self, retry_after_ms: int) -> None:
+        super().__init__(f"Circuit breaker open; retry after {retry_after_ms} ms")
+        self.retry_after_ms = retry_after_ms
 
 
 @dataclass
@@ -400,11 +412,20 @@ class VoiceInfo:
     name: str
     lang_tag: str
     style: str
+    routed_via: Optional[str] = None
+
+
+@dataclass
+class SanitizeEvent:
+    rule_id: str
+    count: int
+    sample: str
 
 
 @dataclass
 class SanitizedText:
     text: str
+    events: List[SanitizeEvent]
     repairs: List[str]
     char_count: int
     has_speakable_text: bool
@@ -414,7 +435,9 @@ class SanitizedText:
 class TextChunk:
     index: int
     text: str
+    chars: int
     emotion: str = "neutral"
+    boundary: str = "sentence"
 
 
 @dataclass
@@ -428,6 +451,28 @@ class ClippingReport:
     clip_pct: float
     raw_peak: float
     raw_clipped_samples: int
+    lufs: float = -70.0
+
+
+@dataclass
+class WerCerMetrics:
+    ref_words: int
+    hyp_words: int
+    word_errors: int
+    wer: float
+    ref_chars: int
+    char_errors: int
+    cer: float
+
+
+@dataclass
+class DurationAnomaly:
+    speakable_chars: int
+    duration_ms: float
+    ms_per_char_adj: float
+    modified_z: float
+    status: str
+    flagged: bool
 
 
 @dataclass
@@ -441,12 +486,16 @@ class SpeakOptions:
     loudness: float = 1.0
     speech_sample_rate: int = 22050
     output_audio_codec: str = "wav"
+    output_audio_bitrate: Optional[str] = None
     dict_id: Optional[str] = None
-    pause_sec: float = 0.25
+    pause_sec: float = 0.0
     max_chars: int = 440
     map_aliases: bool = True
     normalize_textbook: bool = True
+    normalize_indic: bool = True
     carry_emotion: bool = True
+    use_crossfade: bool = True
+    target_lufs: Optional[float] = None
     normalize_headroom: bool = True
     headroom_ceiling_dbfs: float = -0.8
 
@@ -464,15 +513,167 @@ class SpeakResult:
     chunks: int
     retries: int
     headroom_applied: bool
+    aimd_final_limit: int = 4
+    circuit_state: str = "closed"
+
+
+def _push_event(events: List[SanitizeEvent], rule_id: str, sample: str) -> None:
+    for ev in events:
+        if ev.rule_id == rule_id:
+            ev.count += 1
+            return
+    events.append(SanitizeEvent(rule_id=rule_id, count=1, sample=sample))
+
+
+def number_to_indian_words(n: int) -> str:
+    def _below_100(v: int) -> str:
+        if v < 20:
+            return _ONES[v]
+        t, o = _TENS[v // 10], v % 10
+        return t if o == 0 else f"{t}-{_ONES[o]}"
+
+    def _below_1000(v: int) -> str:
+        h, r = v // 100, v % 100
+        if h == 0:
+            return _below_100(r)
+        return f"{_below_100(h)} hundred" if r == 0 else f"{_below_100(h)} hundred {_below_100(r)}"
+
+    if n == 0:
+        return "zero"
+    if n > 999_99_99_999:
+        return str(n)
+    parts: List[str] = []
+    crore = n // 1_00_00_000
+    lakh = (n % 1_00_00_000) // 1_00_000
+    thousand = (n % 1_00_000) // 1_000
+    rest = n % 1_000
+    if crore:
+        parts.append(f"{number_to_indian_words(crore)} crore")
+    if lakh:
+        parts.append(f"{_below_100(lakh)} lakh")
+    if thousand:
+        parts.append(f"{_below_100(thousand)} thousand")
+    if rest:
+        parts.append(_below_1000(rest))
+    return " ".join(parts)
+
+
+def _ordinal_day(d: int) -> str:
+    if 11 <= (d % 100) <= 13:
+        return f"{d}th"
+    return f"{d}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(d % 10, 'th') }"
+
+
+def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
+    events: List[SanitizeEvent] = []
+    masks: List[str] = []
+
+    def _mask(m: re.Match[str]) -> str:
+        idx = len(masks)
+        masks.append(m.group(0))
+        return f"\uE000{idx}\uE001"
+
+    out = _VALID_ANGLE_RE.sub(_mask, text)
+    out = _VALID_BRACKET_RE.sub(_mask, out)
+
+    before = out
+    out = out.replace("\u2018", "'").replace("\u2019", "'").replace("\u201C", '"').replace("\u201D", '"')
+    if out != before:
+        _push_event(events, "normalize_smart_quotes", "smart quotes")
+
+    # ASCII pipe next to Devanagari -> danda
+    chars = list(out)
+    changed_pipe = False
+    for i, c in enumerate(chars):
+        if c == "|":
+            prev_dev = any(0x0900 <= ord(chars[j]) <= 0x097F for j in range(max(0, i - 3), i) if not chars[j].isspace())
+            next_dev = any(0x0900 <= ord(chars[j]) <= 0x097F for j in range(i + 1, min(len(chars), i + 4)) if not chars[j].isspace())
+            if prev_dev or next_dev:
+                chars[i] = "।"
+                changed_pipe = True
+    if changed_pipe:
+        out = "".join(chars)
+        _push_event(events, "indic_danda_pipe", "| -> ।")
+
+    def _url_sub(m: re.Match[str]) -> str:
+        _push_event(events, "normalize_url", m.group(0))
+        return m.group(1).replace(".", " dot ")
+
+    out = _URL_RE.sub(_url_sub, out)
+
+    def _email_sub(m: re.Match[str]) -> str:
+        _push_event(events, "normalize_email", m.group(0))
+        return f"{m.group(1)} at {m.group(2).replace('.', ' dot ')}"
+
+    out = _EMAIL_RE.sub(_email_sub, out)
+
+    def _otp_sub(m: re.Match[str]) -> str:
+        _push_event(events, "normalize_otp_digits", m.group(0))
+        return f"{m.group(1)} {' '.join(m.group(2))}"
+
+    out = _OTP_RE.sub(_otp_sub, out)
+
+    def _curr_sub(m: re.Match[str]) -> str:
+        raw_num = m.group(1).replace(",", "")
+        unit = (m.group(2) or "").lower()
+        _push_event(events, "normalize_inr_currency", m.group(0))
+        if unit:
+            uw = {"cr": "crore", "crore": "crore", "crores": "crore", "l": "lakh", "lakh": "lakh", "lakhs": "lakh", "k": "thousand"}.get(unit, unit)
+            if "." in raw_num:
+                whole, frac = raw_num.split(".", 1)
+                fw = " ".join(number_to_indian_words(int(d)) for d in frac)
+                return f"{number_to_indian_words(int(whole))} point {fw} {uw} rupees"
+            return f"{number_to_indian_words(int(raw_num))} {uw} rupees"
+        if "." in raw_num:
+            whole, frac = raw_num.split(".", 1)
+            paise = int(frac) * 10 if len(frac) == 1 else int(frac)
+            if paise > 0:
+                return f"{number_to_indian_words(int(whole))} rupees and {number_to_indian_words(paise)} paise"
+            return f"{number_to_indian_words(int(whole))} rupees"
+        return f"{number_to_indian_words(int(raw_num))} rupees"
+
+    out = _CURRENCY_RE.sub(_curr_sub, out)
+
+    def _date_sub(m: re.Match[str]) -> str:
+        day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
+        if 1 <= day <= 31 and 1 <= month <= 12:
+            _push_event(events, "normalize_in_date", m.group(0))
+            return f"{_ordinal_day(day)} {_MONTHS[month - 1]} {year}"
+        return m.group(0)
+
+    out = _DATE_RE.sub(_date_sub, out)
+    out = _PERCENT_RE.sub(lambda m: (_push_event(events, "normalize_percent", m.group(0)) or f"{m.group(1)} percent"), out)
+
+    def _abbrev_sub(m: re.Match[str]) -> str:
+        if m.group(1):
+            rep = {"Dr": "Doctor ", "Mr": "Mister ", "Mrs": "Missus ", "Ms": "Miss ", "Prof": "Professor "}.get(m.group(1))
+            if rep:
+                _push_event(events, "expand_abbreviation", m.group(0).strip())
+                return rep
+        if m.group(2):
+            rep = {"km/hr": "kilometers per hour", "mg/dl": "milligrams per deciliter", "e.g.": "for example", "i.e.": "that is"}.get(m.group(2))
+            if rep:
+                _push_event(events, "expand_abbreviation", m.group(0).strip())
+                return rep
+        return m.group(0)
+
+    out = _ABBREV_RE.sub(_abbrev_sub, out)
+    out = _REPEATED_PUNCT_RE.sub(lambda m: (_push_event(events, "collapse_punctuation", m.group(0)) or m.group(0)[0]), out)
+
+    for idx, tag in enumerate(masks):
+        out = out.replace(f"\uE000{idx}\uE001", tag)
+    return out, events
 
 
 def parse_speaker(speaker_id: str) -> VoiceInfo:
     parts = speaker_id.split("_")
+    lang_tag = parts[1] if len(parts) > 1 else "unknown"
     return VoiceInfo(
         id=speaker_id,
         name=parts[0] if parts else speaker_id,
-        lang_tag=parts[1] if len(parts) > 1 else "unknown",
+        lang_tag=lang_tag,
         style="_".join(parts[2:]) if len(parts) > 2 else "general",
+        routed_via="bn-IN" if lang_tag == "as" else None,
     )
 
 
@@ -485,7 +686,10 @@ def list_voices(
     domain: Optional[str] = None,
     query: Optional[str] = None,
 ) -> List[VoiceInfo]:
-    lang_norm = language.lower().replace("-in", "") if language else None
+    lang_norm: Optional[str] = None
+    if language:
+        head = language.strip().lower().replace("_", "-").split("-")[0]
+        lang_norm = _LANG_MAP.get(head, head)
     dom_norm = domain.lower() if domain else None
     q_norm = query.lower() if query else None
     results: List[VoiceInfo] = []
@@ -504,24 +708,18 @@ def list_voices(
 
 def recommended_reader(language_code: str) -> str:
     return {
-        "en-IN": "shubh_en_audiobook",
-        "hi-IN": "shruti_hi_edtech",
-        "mr-IN": "mrunal_mr_narration",
-        "ta-IN": "gokul_ta_narration",
-        "te-IN": "kavitha_te_narration",
-        "kn-IN": "suchitra_kn_narration",
-        "bn-IN": "arnab_bn_conversation",
-        "as-IN": "kangkana_as_conversational",
-        "gu-IN": "pooja_gu_conversational",
-        "pa-IN": "harpreet_pa_narration",
-        "ml-IN": "roopa_hi_narration",
-        "od-IN": "roopa_hi_narration",
+        "en-IN": "shubh_en_audiobook", "hi-IN": "shruti_hi_edtech",
+        "mr-IN": "mrunal_mr_narration", "ta-IN": "gokul_ta_narration",
+        "te-IN": "kavitha_te_narration", "kn-IN": "suchitra_kn_narration",
+        "bn-IN": "arnab_bn_conversation", "as-IN": "kangkana_as_conversational",
+        "gu-IN": "pooja_gu_conversational", "pa-IN": "harpreet_pa_narration",
+        "ml-IN": "roopa_hi_narration", "od-IN": "roopa_hi_narration",
     }.get(language_code, "shubh_en_audiobook")
 
 
 def strip_bulbul_tags(text: str) -> str:
-    no_angle = _ANGLE_TAG_RE.sub(" ", text)
-    no_bracket = _BRACKET_TAG_RE.sub(" ", no_angle)
+    no_angle = _VALID_ANGLE_RE.sub(" ", text)
+    no_bracket = _VALID_BRACKET_RE.sub(" ", no_angle)
     return _SPACES_RE.sub(" ", no_bracket).strip()
 
 
@@ -530,110 +728,143 @@ def sanitize_for_bulbul(
     *,
     map_aliases: bool = True,
     normalize_textbook: bool = True,
+    normalize_indic: bool = True,
     strip_all_tags: bool = False,
 ) -> SanitizedText:
-    repairs: List[str] = []
-    text = raw_text
+    events: List[SanitizeEvent] = []
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
 
-    # 1. Zero-width characters
-    cleaned_zw = "".join(c for c in text if c not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
+    cleaned_zw = "".join(c for c in text if c not in ("\u200b", "\ufeff"))
     if cleaned_zw != text:
-        repairs.append("Removed zero-width Unicode characters")
+        _push_event(events, "strip_zero_width", "zero-width Unicode")
         text = cleaned_zw
 
-    # 2. Comments, DOCTYPE, script/style
+    # Neutralize escaped Bulbul emotion tags (named or numeric entities) before unescaping entities.
+    text_no_esc_emo = re.sub(
+        r"(?i)(?:&lt;|&#0*60;|&#x0*3c;)/?(?:happy|sad|angry|fear|confused|lust|whisper|shout)(?:&gt;|&#0*62;|&#x0*3e;)",
+        " ",
+        text,
+    )
+    if text_no_esc_emo != text:
+        _push_event(events, "strip_escaped_emotion_tag", "&lt;emotion&gt;")
+        text = text_no_esc_emo
+    # Decode HTML entities BEFORE stripping tags so `&lt;b&gt;` never becomes live `<b>`.
+    before = text
+    text = text.replace("&amp;", " and ").replace("&nbsp;", " ")
+    text = html.unescape(text)
+    if text != before:
+        _push_event(events, "decode_html_entities", "HTML entities")
+
     before = text
     text = _COMMENT_RE.sub(" ", text)
     text = _DOCTYPE_RE.sub(" ", text)
     text = _SCRIPT_STYLE_RE.sub(" ", text)
     if text != before:
-        repairs.append("Removed HTML comments/DOCTYPE/<script>/<style> blocks")
+        _push_event(events, "strip_html_blocks", "comment/DOCTYPE/script/style")
 
-    # 3. Fenced code blocks
     before = text
-    text = _CODE_FENCE_RE.sub(" (code example omitted for audio) ", text)
+    text = _CODE_FENCE_RE.sub(" code block omitted. ", text)
     if text != before:
-        repairs.append("Replaced Markdown code fences with spoken placeholder")
+        _push_event(events, "replace_code_fence", "code fence")
 
-    # 4. Markdown cleanup (only replace '|' on table rows with >=2 pipes)
     before = text
     text = _MD_TABLE_SEP_RE.sub("", text)
-    text = "\n".join(line.replace("|", ", ") if line.count("|") >= 2 else line for line in text.splitlines())
+    md_lines: List[str] = []
+    for line in text.splitlines():
+        t = line.strip()
+        if "||" not in t and t.count("|") >= 2 and (t.startswith("|") or t.endswith("|")):
+            md_lines.append(", ".join(p.strip() for p in t.strip("|").split("|") if p.strip()))
+        else:
+            md_lines.append(line)
+    text = "\n".join(md_lines)
+    text = _MD_IMAGE_RE.sub(r"\1", text)
     text = _MD_LINK_RE.sub(r"\1", text)
     text = _MD_HEADING_RE.sub("", text)
-    text = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or "", text)
+    text = _MD_BLOCKQUOTE_RE.sub("", text)
+    text = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or m.group(4) or "", text)
+    text = _MD_ITALIC_RE.sub(r"\1\2\3", text)
     text = _MD_BULLET_RE.sub("", text)
     if text != before:
-        repairs.append("Stripped Markdown formatting")
+        _push_event(events, "strip_markdown", "Markdown syntax")
 
-    # 5. Unambiguous parenthetical stage directions
     if not strip_all_tags and map_aliases:
         def _replace_paren(m: re.Match[str]) -> str:
-            key = m.group(1).strip().lower()
-            entry = _PAREN_DIRECTIONS.get(key)
+            entry = _PAREN_DIRECTIONS.get(m.group(1).strip().lower())
             if not entry:
                 return m.group(0)
             target, is_sound = entry
             if is_sound:
-                repairs.append(f"Mapped {m.group(0)} -> [{target}]")
+                _push_event(events, "map_paren_sound", f"{m.group(0)} -> [{target}]")
                 return f"[{target}]"
-            repairs.append(f"Mapped {m.group(0)} -> <{target}>")
+            _push_event(events, "map_paren_emotion", f"{m.group(0)} -> <{target}>")
             return f"<{target}>"
-
         text = _PAREN_DIR_RE.sub(_replace_paren, text)
 
-    # 6. Angle-bracket tags
     def _replace_angle(m: re.Match[str]) -> str:
         full, slash, name, attrs = m.group(0), m.group(1), m.group(2).lower(), m.group(3).strip()
         is_close = slash == "/"
-        if strip_all_tags:
-            repairs.append(f"Stripped tag {full}")
-            return " "
         if not attrs and name in VALID_EMOTION_TAGS:
+            if strip_all_tags:
+                _push_event(events, "strip_emotion_tag", full)
+                return " "
             return f"</{name}>" if is_close else f"<{name}>"
         if not attrs and map_aliases:
             if name in _EMOTION_ALIASES:
+                if strip_all_tags:
+                    _push_event(events, "strip_emotion_alias", full)
+                    return " "
                 emo = _EMOTION_ALIASES[name]
                 mapped = f"</{emo}>" if is_close else f"<{emo}>"
-                repairs.append(f"Mapped {full} -> {mapped}")
+                _push_event(events, "map_emotion_alias", f"{full} -> {mapped}")
                 return mapped
             if not is_close and name in _SOUND_ALIASES:
+                if strip_all_tags:
+                    _push_event(events, "strip_sound_alias", full)
+                    return " "
                 snd = _SOUND_ALIASES[name]
-                repairs.append(f"Mapped {full} -> [{snd}]")
+                _push_event(events, "map_sound_alias", f"{full} -> [{snd}]")
                 return f"[{snd}]"
-        repairs.append(f"Removed unsupported HTML/SSML/tag {full}")
-        return " "
+        base_tag = name.split(":", 1)[0]
+        looks_like_markup = (not attrs) or (attrs == "/") or ("=" in attrs)
+        if looks_like_markup and (name in _HTML_SSML_TAGS or base_tag in _HTML_SSML_TAGS):
+            _push_event(events, "strip_html_ssml_tag", full)
+            return " "
+        return full
 
     text = _ANGLE_TAG_RE.sub(_replace_angle, text)
 
-    # 7. Bracket sound tags
     def _replace_bracket(m: re.Match[str]) -> str:
-        full, slash, token = m.group(0), m.group(1), m.group(2).strip()
-        upper, lower = token.upper(), token.lower()
-        if strip_all_tags:
-            repairs.append(f"Stripped sound tag {full}")
-            return " "
-        if slash == "/":
-            repairs.append(f"Removed illegal closing sound tag {full}")
-            return " "
+        full, slash, inner = m.group(0), m.group(1), m.group(2).strip()
+        upper, lower = inner.upper(), inner.lower()
         if upper in VALID_SOUND_TAGS:
+            if slash == "/":
+                _push_event(events, "strip_closing_sound_tag", full)
+                return " "
+            if strip_all_tags:
+                _push_event(events, "strip_sound_tag", full)
+                return " "
             return f"[{upper}]"
+        if inner.isdigit() or lower in _PROSE_BRACKETS:
+            return full
         if map_aliases and lower in _SOUND_ALIASES:
+            if strip_all_tags or slash == "/":
+                _push_event(events, "strip_sound_alias", full)
+                return " "
             snd = _SOUND_ALIASES[lower]
-            repairs.append(f"Mapped {full} -> [{snd}]")
+            _push_event(events, "map_sound_alias", f"{full} -> [{snd}]")
             return f"[{snd}]"
-        repairs.append(f"Removed unsupported bracket tag {full}")
-        return " "
+        if inner.isupper() or lower in _VOCAL_BRACKETS or lower in _EMOTION_ALIASES:
+            _push_event(events, "strip_unknown_bracket_tag", full)
+            return " "
+        return full
 
     text = _BRACKET_TAG_RE.sub(_replace_bracket, text)
 
-    # 8. Math HTML entities before STEM normalization
-    before = text
-    text = text.replace("&deg;", "°").replace("&le;", "≤").replace("&ge;", "≥")
-    if text != before:
-        repairs.append("Decoded HTML math entities (&deg;/&le;/&ge;)")
+    if normalize_indic:
+        text, norm_events = normalize_indic_text(text)
+        for ev in norm_events:
+            _push_event(events, ev.rule_id, ev.sample)
 
-    # 9. STEM symbol normalization
     if normalize_textbook:
         before = text
         for sym, spoken in _STEM_REPLACEMENTS:
@@ -646,188 +877,454 @@ def sanitize_for_bulbul(
             text,
         )
         if text != before:
-            repairs.append("Normalized textbook math/science symbols for speech")
+            _push_event(events, "normalize_stem_symbols", "STEM symbols")
 
-    # 10. Remaining HTML entities (after tag stripping)
-    before = text
-    text = text.replace("&amp;", " and ").replace("&nbsp;", " ")
-    text = html.unescape(text)
-    if text != before:
-        repairs.append("Decoded HTML entities for natural speech")
-
-    # 11. Whitespace normalization
-    text = text.replace("\r\n", "\n")
     text = _SPACES_RE.sub(" ", text)
     text = "\n".join(line.strip() for line in text.splitlines())
     text = _NEWLINES_RE.sub("\n\n", text).strip()
-
+    repairs = [f"{e.rule_id} ({e.count}x: {e.sample})" for e in events]
     speakable = strip_bulbul_tags(text)
     return SanitizedText(
         text=text,
+        events=events,
         repairs=repairs,
         char_count=len(text),
         has_speakable_text=any(ch.isalnum() for ch in speakable),
     )
 
 
+def _is_abbrev_dot(buf: str) -> bool:
+    last = buf.rstrip(".").split()[-1].lstrip("(\"'") if buf.rstrip(".").split() else ""
+    if not last:
+        return False
+    if last.isdigit() and len(last) <= 2:
+        return True
+    return last.lower() in _ABBREV_WORDS
+
+
+def _split_by_tokens(unit: str, limit: int, final_b: str) -> List[Tuple[str, str]]:
+    if len(unit) <= limit:
+        return [(unit, final_b)]
+    out: List[Tuple[str, str]] = []
+    cur = ""
+    for m in _TOKEN_RE.finditer(unit):
+        tok = m.group(0)
+        is_tag = (tok.startswith("<") and tok.endswith(">")) or (tok.startswith("[") and tok.endswith("]"))
+        cand = len(tok) if not cur else len(cur) + 1 + len(tok)
+        if cand <= limit:
+            cur = f"{cur} {tok}" if cur else tok
+        else:
+            if cur:
+                out.append((cur, "clause"))
+                cur = ""
+            if len(tok) <= limit or is_tag:
+                cur = tok
+            else:
+                pos = 0
+                for tm in re.finditer(r"</?[a-zA-Z]+>|\[[A-Z]+\]", tok):
+                    if tm.start() > pos:
+                        for ch in tok[pos : tm.start()]:
+                            if len(cur) >= limit:
+                                out.append((cur, "clause"))
+                                cur = ""
+                            cur += ch
+                    tag_str = tm.group(0)
+                    if cur and len(cur) + len(tag_str) > limit:
+                        out.append((cur, "clause"))
+                        cur = ""
+                    cur += tag_str
+                    pos = tm.end()
+                for ch in tok[pos:]:
+                    if len(cur) >= limit:
+                        out.append((cur, "clause"))
+                        cur = ""
+                    cur += ch
+    if cur:
+        out.append((cur, final_b))
+    elif out:
+        out[-1] = (out[-1][0], final_b)
+    return out
+
+
 def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -> List[TextChunk]:
-    """Unicode-safe Indic sentence/clause splitter (`<= max_chars`) with emotion carry-over."""
-    cap = max(80, min(480, max_chars))
-    sentence_re = re.compile(r"[^.!?।॥\n]+[.!?।॥\n]*")
-    units: List[str] = []
-    for seg in sentence_re.findall(text):
-        seg = seg.strip()
-        if not seg:
+    """Unicode-safe sentence/clause/token splitter with tag-reserve and emotion stack."""
+    cap = max(60, min(2450, max_chars))
+    tag_reserve = 24 if carry_emotion else 0
+    eff = max(40, cap - tag_reserve)
+
+    units: List[Tuple[str, str]] = []
+    paragraphs = [p.strip() for p in text.splitlines() if p.strip()]
+    for pi, para in enumerate(paragraphs):
+        buf = ""
+        i = 0
+        while i < len(para):
+            c = para[i]
+            buf += c
+            if c in ".!?।॥۔":
+                while i + 1 < len(para) and para[i + 1] in "\"'\u201D\u2019)":
+                    i += 1
+                    buf += para[i]
+                next_ok = (i + 1 >= len(para)) or para[i + 1].isspace()
+                is_dec = c == "." and i > 0 and i + 1 < len(para) and para[i - 1].isdigit() and para[i + 1].isdigit()
+                if next_ok and not is_dec and not (c == "." and _is_abbrev_dot(buf)):
+                    if buf.strip():
+                        units.append((buf.strip(), "sentence"))
+                    buf = ""
+            i += 1
+        if buf.strip():
+            units.append((buf.strip(), "sentence"))
+        if pi + 1 < len(paragraphs) and units:
+            units[-1] = (units[-1][0], "paragraph")
+
+    split_units: List[Tuple[str, str]] = []
+    for u_txt, u_bnd in units:
+        if len(u_txt) <= eff:
+            split_units.append((u_txt, u_bnd))
             continue
-        if len(seg) <= cap:
-            units.append(seg)
-        else:
-            words = seg.split()
-            buf = ""
-            for w in words:
-                if len(w) > cap:
-                    if buf:
-                        units.append(buf)
-                        buf = ""
-                    for i in range(0, len(w), cap):
-                        units.append(w[i : i + cap])
-                elif not buf:
-                    buf = w
-                elif len(buf) + 1 + len(w) <= cap:
-                    buf += " " + w
+        clauses = [p.strip() for p in re.split(r"(?<=[,;:—])\s+", u_txt) if p.strip()]
+        if len(clauses) > 1:
+            cur = ""
+            cur_b = "clause"
+            for ci, cl in enumerate(clauses):
+                b = u_bnd if ci + 1 == len(clauses) else "clause"
+                if len(cl) > eff:
+                    if cur:
+                        split_units.append((cur, cur_b))
+                        cur = ""
+                    split_units.extend(_split_by_tokens(cl, eff, b))
+                    continue
+                if not cur:
+                    cur, cur_b = cl, b
+                elif len(cur) + 1 + len(cl) <= eff:
+                    cur = f"{cur} {cl}"
+                    cur_b = b
                 else:
-                    units.append(buf)
-                    buf = w
-            if buf:
-                units.append(buf)
-
-    chunks: List[TextChunk] = []
-    buf = ""
-    active_emotion: Optional[str] = None
-    open_tag_re = re.compile(r"<(/?)([a-z]+)>")
-
-    def _flush(raw: str, emo: Optional[str]) -> None:
-        cleaned = raw.strip()
-        if not cleaned:
-            return
-        chunks.append(TextChunk(index=len(chunks), text=cleaned, emotion=emo or "neutral"))
-
-    for unit in units:
-        prefix = f"<{active_emotion}>" if (carry_emotion and not buf and active_emotion and not unit.startswith(f"<{active_emotion}>")) else ""
-        candidate = f"{buf} {unit}".strip() if buf else f"{prefix}{unit}"
-        if buf and len(candidate) > cap:
-            _flush(buf, active_emotion)
-            prefix = f"<{active_emotion}>" if (carry_emotion and active_emotion and not unit.startswith(f"<{active_emotion}>")) else ""
-            buf = f"{prefix}{unit}"
+                    split_units.append((cur, cur_b))
+                    cur, cur_b = cl, b
+            if cur:
+                split_units.append((cur, u_bnd))
         else:
-            buf = candidate
+            split_units.extend(_split_by_tokens(u_txt, eff, u_bnd))
 
-        for m in open_tag_re.finditer(unit):
-            is_close, tag = m.group(1) == "/", m.group(2)
-            if tag in VALID_EMOTION_TAGS:
-                if is_close:
-                    if active_emotion == tag:
-                        active_emotion = None
-                else:
-                    active_emotion = tag
+    grouped: List[Tuple[str, str]] = []
+    cur = ""
+    cur_b = "sentence"
+    for ut, ub in split_units:
+        if not cur:
+            cur, cur_b = ut, ub
+        elif cur_b != "paragraph" and len(cur) + 1 + len(ut) <= eff:
+            cur = f"{cur} {ut}"
+            cur_b = ub
+        else:
+            grouped.append((cur, cur_b))
+            cur, cur_b = ut, ub
+    if cur:
+        grouped.append((cur, cur_b))
 
-    if buf:
-        _flush(buf, active_emotion)
-    return chunks
+    stack: List[str] = []
+    out: List[TextChunk] = []
+    tag_re = re.compile(r"<(/?)([a-zA-Z]+)>")
+    for raw, bnd in grouped:
+        speakable = strip_bulbul_tags(raw)
+        if not any(ch.isalnum() for ch in speakable):
+            for m in tag_re.finditer(raw):
+                tg = m.group(2).lower()
+                if tg in VALID_EMOTION_TAGS:
+                    if m.group(1) == "/":
+                        if tg in stack:
+                            stack.pop(len(stack) - 1 - stack[::-1].index(tg))
+                    elif not stack or stack[-1] != tg:
+                        stack.append(tg)
+            if out and bnd == "paragraph":
+                out[-1].boundary = "paragraph"
+            continue
+
+        lead_m = tag_re.match(raw)
+        leading = lead_m.group(2).lower() if (lead_m and lead_m.group(1) != "/" and lead_m.group(2).lower() in VALID_EMOTION_TAGS) else None
+        chunk = (f"<{stack[-1]}> " + raw) if (carry_emotion and not leading and stack) else raw
+        label_emo = leading or (stack[-1] if stack else "neutral")
+        for m in tag_re.finditer(raw):
+            tg = m.group(2).lower()
+            if tg in VALID_EMOTION_TAGS:
+                if m.group(1) == "/":
+                    if tg in stack:
+                        stack.pop(len(stack) - 1 - stack[::-1].index(tg))
+                elif not stack or stack[-1] != tg:
+                    stack.append(tg)
+        out.append(TextChunk(index=len(out), text=chunk, chars=len(chunk), emotion=label_emo, boundary=bnd))
+    if out:
+        out[-1].boundary = "end"
+    return out
+
+
+def _levenshtein(a: Sequence[object], b: Sequence[object]) -> int:
+    m, n = len(a), len(b)
+    if m == 0:
+        return n
+    if n == 0:
+        return m
+    prev = list(range(n + 1))
+    for i, ai in enumerate(a, 1):
+        curr = [i] + [0] * n
+        for j, bj in enumerate(b, 1):
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if ai == bj else 1))
+        prev = curr
+    return prev[n]
+
+
+def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
+    def _norm(s: str) -> str:
+        no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", s)
+        t = re.sub(r"[.,!?;:\"'()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
+        return " ".join(w.lower() for w in t.split())
+
+    rn, hn = _norm(reference), _norm(hypothesis)
+    rw, hw = rn.split(), hn.split()
+    we = _levenshtein(rw, hw)
+    rc, hc = list(rn.replace(" ", "")), list(hn.replace(" ", ""))
+    ce = _levenshtein(rc, hc)
+    return WerCerMetrics(
+        ref_words=len(rw), hyp_words=len(hw), word_errors=we,
+        wer=round(we / max(1, len(rw)), 4),
+        ref_chars=len(rc), char_errors=ce,
+        cer=round(ce / max(1, len(rc)), 4),
+    )
+
+
+def check_duration_anomaly(text: str, duration_ms: float, pace: float = 1.0, is_indic: bool = False) -> DurationAnomaly:
+    speakable = strip_bulbul_tags(text)
+    c_speak = max(1, sum(1 for c in speakable if not c.isspace()))
+    r_adj = (duration_ms / c_speak) * max(0.25, pace)
+    mu, mad = (78.0, 20.0) if is_indic else (68.0, 16.0)
+    mz = 0.6745 * (r_adj - mu) / mad
+    if c_speak >= 5 and duration_ms < 250.0:
+        status, flagged = "truncated_short", True
+    elif r_adj < 22.0 or mz < -3.0:
+        status, flagged = "truncated_fast", True
+    elif r_adj > 220.0 or mz > 3.5:
+        status, flagged = "runaway_duration", True
+    else:
+        status, flagged = "ok", False
+    return DurationAnomaly(c_speak, round(duration_ms, 2), round(r_adj, 2), round(mz, 2), status, flagged)
 
 
 def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
     with wave.open(io.BytesIO(buf), "rb") as wf:
-        ch = wf.getnchannels()
-        sr = wf.getframerate()
-        bps = wf.getsampwidth() * 8
+        if wf.getcomptype() != "NONE":
+            raise ValueError(f"Unsupported compressed WAV format: {wf.getcomptype()}")
+        ch, sr, bps = wf.getnchannels(), wf.getframerate(), wf.getsampwidth() * 8
         pcm = wf.readframes(wf.getnframes())
+    if sr <= 0 or ch <= 0:
+        raise ValueError("Invalid WAV header")
     if bps != 16:
         raise ValueError(f"Unsupported WAV bit depth {bps}; only 16-bit PCM is supported")
+    if len(pcm) % 2 != 0:
+        raise ValueError("Odd PCM byte length")
     return sr, ch, bps, pcm
+
+
+def _encode_wav_samples(sr: int, ch: int, samples: Sequence[float]) -> bytes:
+    ints = [max(-32768, min(32767, round(s * 32768.0))) for s in samples]
+    out_io = io.BytesIO()
+    with wave.open(out_io, "wb") as wf:
+        wf.setnchannels(ch)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(struct.pack(f"<{len(ints)}h", *ints))
+    return out_io.getvalue()
+
+
+def _estimate_lufs(samples: Sequence[float], sr: int, ch: int) -> float:
+    frames = len(samples) // max(1, ch)
+    if frames == 0:
+        return -70.0
+    # Simplified K-weighting (BS.1770-4 shelf + RLB) at arbitrary sample rate
+    k1 = math.tan(math.pi * 1681.974450955533 / sr)
+    vh = 10.0 ** (3.999843853973323 / 20.0)
+    vb = vh ** 0.4996667741545416
+    q1 = 0.7071752369554196
+    a0_1 = 1.0 + k1 / q1 + k1 * k1
+    b0_1, b1_1, b2_1 = (vh + vb * k1 / q1 + k1 * k1) / a0_1, 2 * (k1 * k1 - vh) / a0_1, (vh - vb * k1 / q1 + k1 * k1) / a0_1
+    a1_1, a2_1 = 2 * (k1 * k1 - 1.0) / a0_1, (1.0 - k1 / q1 + k1 * k1) / a0_1
+    k2 = math.tan(math.pi * 38.13547087602444 / sr)
+    q2 = 0.5003270373238773
+    a0_2 = 1.0 + k2 / q2 + k2 * k2
+    b0_2, b1_2, b2_2 = 1.0 / a0_2, -2.0 / a0_2, 1.0 / a0_2
+    a1_2, a2_2 = 2 * (k2 * k2 - 1.0) / a0_2, (1.0 - k2 / q2 + k2 * k2) / a0_2
+
+    kw_sq = [0.0] * frames
+    for c in range(ch):
+        w1 = w2 = u1 = u2 = 0.0
+        for f in range(frames):
+            x = samples[f * ch + c]
+            y1 = b0_1 * x + w1
+            w1 = b1_1 * x - a1_1 * y1 + w2
+            w2 = b2_1 * x - a2_1 * y1
+            y2 = b0_2 * y1 + u1
+            u1 = b1_2 * y1 - a1_2 * y2 + u2
+            u2 = b2_2 * y1 - a2_2 * y2
+            kw_sq[f] += y2 * y2
+
+    mean_sq = sum(kw_sq) / frames
+    return round(-0.691 + 10.0 * math.log10(mean_sq), 2) if mean_sq > 1e-12 else -70.0
 
 
 def inspect_wav_clipping(buf: bytes) -> ClippingReport:
     sr, ch, bps, pcm = _parse_wav(buf)
     count = len(pcm) // 2
-    samples = struct.unpack(f"<{count}h", pcm[: count * 2]) if count else ()
-    max_abs = 0
-    clipped = 0
-    sum_sq = 0.0
-    for s in samples:
-        a = abs(s)
-        if a > max_abs:
-            max_abs = a
-        if a >= 32760:
-            clipped += 1
-        norm = a / 32768.0
-        sum_sq += norm * norm
-    rms = math.sqrt(sum_sq / max(1, count))
+    ints = struct.unpack(f"<{count}h", pcm) if count else ()
+    samples = [s / 32768.0 for s in ints]
+    max_abs = max((abs(s) for s in ints), default=0)
+    clipped = sum(1 for s in ints if abs(s) >= 32760)
+    rms = math.sqrt(sum(s * s for s in samples) / max(1, count))
     rms_db = round(20.0 * math.log10(rms), 2) if rms > 1e-6 else -60.0
     peak = round(max_abs / 32768.0, 4)
-    bps_sec = max(1, sr * max(1, ch) * (bps // 8))
-    dur = round(len(pcm) / bps_sec, 2)
-    return ClippingReport(
-        sample_rate=sr,
-        num_channels=ch,
-        duration_sec=dur,
-        peak=peak,
-        rms_db=rms_db,
-        clipped_samples=clipped,
-        clip_pct=round((clipped / max(1, count)) * 100.0, 3),
-        raw_peak=peak,
-        raw_clipped_samples=clipped,
-    )
+    lufs = _estimate_lufs(samples, sr, ch)
+    dur = round(len(pcm) / max(1, sr * ch * (bps // 8)), 2)
+    return ClippingReport(sr, ch, dur, peak, rms_db, clipped, round((clipped / max(1, count)) * 100.0, 3), peak, clipped, lufs)
 
 
-def apply_headroom_ceiling(buf: bytes, ceiling_dbfs: float = -0.8) -> Tuple[bytes, bool]:
-    """Uniformly scale peaks down to `ceiling_dbfs` to protect downstream playback.
-    Does not reconstruct waveforms already flat-topped by upstream synthesis."""
-    sr, ch, bps, pcm = _parse_wav(buf)
+def apply_headroom_ceiling(buf: bytes, ceiling_dbfs: float = -0.8, target_lufs: Optional[float] = None) -> Tuple[bytes, bool]:
+    sr, ch, _, pcm = _parse_wav(buf)
     count = len(pcm) // 2
-    samples = struct.unpack(f"<{count}h", pcm[: count * 2]) if count else ()
-    ceiling_lin = 10.0 ** (min(-0.1, ceiling_dbfs) / 20.0)
-    max_abs = max((abs(s) / 32768.0 for s in samples), default=0.0)
-    if max_abs <= ceiling_lin or max_abs <= 1e-6:
+    samples = [s / 32768.0 for s in (struct.unpack(f"<{count}h", pcm) if count else ())]
+    gain_db = 0.0
+    if target_lufs is not None:
+        lufs = _estimate_lufs(samples, sr, ch)
+        if lufs > -60.0:
+            gain_db = max(-12.0, min(12.0, target_lufs - lufs))
+    max_abs = max((abs(s) for s in samples), default=0.0)
+    if max_abs <= 1e-6:
         return buf, False
-    gain = ceiling_lin / max_abs
-    scaled = [max(-32767, min(32767, round(s * gain))) for s in samples]
-    out_io = io.BytesIO()
-    with wave.open(out_io, "wb") as wf:
-        wf.setnchannels(ch)
-        wf.setsampwidth(bps // 8)
-        wf.setframerate(sr)
-        wf.writeframes(struct.pack(f"<{len(scaled)}h", *scaled))
-    return out_io.getvalue(), True
+    ceiling_lin = 10.0 ** (min(-0.1, ceiling_dbfs) / 20.0)
+    peak_db = 20.0 * math.log10(max_abs)
+    if peak_db + gain_db > 20.0 * math.log10(ceiling_lin):
+        gain_db = 20.0 * math.log10(ceiling_lin) - peak_db
+    if abs(gain_db) < 0.05:
+        return buf, False
+    gain = 10.0 ** (gain_db / 20.0)
+    scaled = [max(-32767 / 32768, min(32767 / 32768, s * gain)) for s in samples]
+    return _encode_wav_samples(sr, ch, scaled), True
 
 
-def stitch_wav_buffers(chunks: Sequence[bytes], pause_sec: float = 0.25) -> bytes:
+def stitch_wav_buffers(
+    chunks: Sequence[bytes],
+    pause_sec: float = 0.0,
+    *,
+    crossfade: bool = True,
+    crossfade_ms: float = 15.0,
+) -> bytes:
     if not chunks:
         raise ValueError("No WAV chunks to stitch")
-    if len(chunks) == 1:
-        _parse_wav(chunks[0])
-        return chunks[0]
     parsed = [_parse_wav(c) for c in chunks]
     sr0, ch0, bps0, _ = parsed[0]
-    for idx, (sr, ch, bps, _) in enumerate(parsed[1:], start=1):
+    for idx, (sr, ch, bps, _) in enumerate(parsed[1:], 1):
         if sr != sr0 or ch != ch0 or bps != bps0:
-            raise ValueError(f"WAV format mismatch at chunk {idx}: {sr}Hz/{ch}ch vs {sr0}Hz/{ch0}ch")
-    block_align = ch0 * (bps0 // 8)
-    silence = b"\x00" * (int(sr0 * max(0.0, pause_sec)) * block_align)
-    out_io = io.BytesIO()
-    with wave.open(out_io, "wb") as wf:
-        wf.setnchannels(ch0)
-        wf.setsampwidth(bps0 // 8)
-        wf.setframerate(sr0)
-        for idx, (_, _, _, pcm) in enumerate(parsed):
-            wf.writeframes(pcm)
-            if idx + 1 < len(parsed) and silence:
-                wf.writeframes(silence)
-    return out_io.getvalue()
+            raise ValueError(f"WAV format mismatch at chunk {idx}")
+    if len(parsed) == 1:
+        return chunks[0]
+
+    float_chunks = [[s / 32768.0 for s in struct.unpack(f"<{len(pcm)//2}h", pcm)] for _, _, _, pcm in parsed]
+    if not crossfade or pause_sec > 0.0:
+        fade_n = max(2, int(round(0.005 * sr0)))
+        gap = [0.0] * (int(round(sr0 * max(0.0, pause_sec))) * ch0)
+        out: List[float] = []
+        for idx, fc in enumerate(float_chunks):
+            frames = len(fc) // ch0
+            n = min(fade_n, frames // 2)
+            if crossfade and n >= 2:
+                for i in range(n):
+                    w_in = 0.5 * (1.0 - math.cos(math.pi * i / (n - 1)))
+                    w_out = 1.0 - w_in
+                    for c in range(ch0):
+                        fc[i * ch0 + c] *= w_in
+                        fc[(frames - n + i) * ch0 + c] *= w_out
+            out.extend(fc)
+            if idx + 1 < len(float_chunks) and gap:
+                out.extend(gap)
+        return _encode_wav_samples(sr0, ch0, out)
+
+    xfade_n = max(2, int(round((crossfade_ms / 1000.0) * sr0)))
+    out = list(float_chunks[0])
+    for nxt in float_chunks[1:]:
+        n = min(xfade_n, len(out) // ch0, len(nxt) // ch0)
+        if n >= 2:
+            tail_start = len(out) - n * ch0
+            for k in range(n):
+                w_out = 0.5 * (1.0 + math.cos(math.pi * k / (n - 1)))
+                w_in = 1.0 - w_out
+                for c in range(ch0):
+                    oi = tail_start + k * ch0 + c
+                    out[oi] = out[oi] * w_out + nxt[k * ch0 + c] * w_in
+            out.extend(nxt[n * ch0 :])
+        else:
+            out.extend(nxt)
+    return _encode_wav_samples(sr0, ch0, out)
+
+
+def parse_retry_after(val: str) -> Optional[float]:
+    s = (val or "").strip()
+    if not s:
+        return None
+    try:
+        secs = float(s)
+        if math.isfinite(secs) and secs >= 0:
+            return min(15.0, secs)
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(s)
+        return min(15.0, max(0.0, dt.timestamp() - time.time()))
+    except (TypeError, ValueError):
+        return None
+
+
+class _HttpPool:
+    def __init__(self, base_url: str, timeout: float) -> None:
+        parsed = urllib.parse.urlparse(base_url)
+        self.scheme = parsed.scheme or "https"
+        self.host = parsed.hostname or "api.sarvam.ai"
+        self.port = parsed.port or (443 if self.scheme == "https" else 80)
+        self.base_path = parsed.path.rstrip("/")
+        self.timeout = timeout
+        self._local = threading.local()
+
+    def _conn(self) -> http.client.HTTPConnection:
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
+            c = cls(self.host, self.port, timeout=self.timeout)
+            self._local.conn = c
+        return c
+
+    def _reset(self) -> None:
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+            self._local.conn = None
+
+    def post_json(self, path: str, headers: Dict[str, str], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        full_path = f"{self.base_path}{path}"
+        for attempt in range(2):
+            conn = self._conn()
+            try:
+                conn.request("POST", full_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                return resp.status, hdrs, data
+            except (http.client.HTTPException, OSError):
+                self._reset()
+                if attempt == 1:
+                    raise
+        raise OSError("connection reset")
 
 
 class BulbulSafeClient:
-    """Async guarded client enforcing Semaphore(4), retry backoff, and verified API guards."""
+    """Async guarded client with AIMD concurrency, shared cooldown, circuit breaker, and real streaming."""
 
     def __init__(
         self,
@@ -839,6 +1336,9 @@ class BulbulSafeClient:
         timeout: float = 90.0,
         max_safe_loudness: float = 1.5,
         clamp_loudness: bool = True,
+        circuit_window: int = 20,
+        circuit_failure_rate: float = 0.5,
+        circuit_cooldown_sec: float = 15.0,
     ) -> None:
         self.api_key = (api_key or os.environ.get("SARVAM_API_KEY") or "").strip()
         if not self.api_key:
@@ -849,7 +1349,22 @@ class BulbulSafeClient:
         self.timeout = timeout
         self.max_safe_loudness = max_safe_loudness
         self.clamp_loudness = clamp_loudness
-        self._sem = asyncio.Semaphore(self.max_in_flight)
+        self._pool = _HttpPool(self.base_url, timeout)
+
+        self._lock = asyncio.Lock()
+        self._cond = asyncio.Condition(self._lock)
+        self._in_flight = 0
+        self._limit = self.max_in_flight
+        self._good_streak = 0
+        self._cooldown_until = 0.0
+        self._circuit_state = "closed"
+        self._circuit_open_until = 0.0
+        self._half_open_in_flight = False
+        self._half_open_ok = 0
+        self._outcomes: Deque[bool] = deque(maxlen=max(4, circuit_window))
+        self._circuit_window = max(4, circuit_window)
+        self._circuit_failure_rate = circuit_failure_rate
+        self._circuit_cooldown = circuit_cooldown_sec
 
     def prepare_request(self, text: str, opts: SpeakOptions) -> Tuple[Dict[str, object], List[str]]:
         guards: List[str] = []
@@ -857,6 +1372,10 @@ class BulbulSafeClient:
         speaker = (opts.speaker or "").strip() or recommended_reader(lang)
         sr = opts.speech_sample_rate
         codec = opts.output_audio_codec.lower()
+        if codec not in ("wav", "mp3", "flac", "aac", "opus"):
+            raise ValueError(f"Unsupported codec '{codec}'")
+        if not (math.isfinite(opts.pace) and math.isfinite(opts.pitch) and math.isfinite(opts.loudness)):
+            raise ValueError("pace, pitch, and loudness must be finite numbers")
         loudness = opts.loudness
 
         if opts.model == "bulbul:v4-pro":
@@ -884,7 +1403,7 @@ class BulbulSafeClient:
             sr = 24000
 
         if self.clamp_loudness and loudness > self.max_safe_loudness:
-            guards.append(f"Loudness {loudness:.2f} clamped to {self.max_safe_loudness:.2f} to prevent verified PCM clipping")
+            guards.append(f"Loudness {loudness:.2f} clamped to {self.max_safe_loudness:.2f}")
             loudness = self.max_safe_loudness
 
         dict_id: Optional[str] = None
@@ -893,7 +1412,7 @@ class BulbulSafeClient:
             if _DICT_ID_RE.match(d):
                 dict_id = d
             else:
-                guards.append(f"Dropped malformed dict_id '{d}' (must match ^p_[A-Za-z0-9]{{4,}}$)")
+                guards.append(f"Dropped malformed dict_id '{d}'")
 
         payload: Dict[str, object] = {
             "text": text,
@@ -906,28 +1425,79 @@ class BulbulSafeClient:
             "speech_sample_rate": sr,
             "output_audio_codec": codec,
         }
+        if opts.mode == "stream" and opts.output_audio_bitrate:
+            payload["output_audio_bitrate"] = opts.output_audio_bitrate
         if dict_id:
             payload["dict_id"] = dict_id
         return payload, guards
 
-    def _post_json_sync(self, url: str, payload: Dict[str, object]) -> Tuple[int, Dict[str, str], str]:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={
-                "api-subscription-key": self.api_key,
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                return resp.status, hdrs, resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as err:
-            hdrs = {k.lower(): v for k, v in err.headers.items()}
-            return err.code, hdrs, err.read().decode("utf-8", errors="replace")
+    def _check_circuit_locked(self) -> None:
+        now = time.monotonic()
+        if self._circuit_state == "open":
+            if now < self._circuit_open_until:
+                raise CircuitOpenError(int((self._circuit_open_until - now) * 1000))
+            self._circuit_state = "half_open"
+            self._half_open_in_flight = False
+            self._half_open_ok = 0
+        elif self._circuit_state == "half_open" and self._half_open_in_flight:
+            raise CircuitOpenError(250)
+
+    async def _acquire(self) -> None:
+        while True:
+            async with self._cond:
+                self._check_circuit_locked()
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    wait = self._cooldown_until - now
+                else:
+                    can_enter = (self._in_flight == 0 and not self._half_open_in_flight) if self._circuit_state == "half_open" else (self._in_flight < self._limit)
+                    if can_enter:
+                        self._in_flight += 1
+                        if self._circuit_state == "half_open":
+                            self._half_open_in_flight = True
+                        return
+                    await self._cond.wait()
+                    continue
+            await asyncio.sleep(wait)
+
+    async def _release(self) -> None:
+        async with self._cond:
+            self._in_flight = max(0, self._in_flight - 1)
+            if self._circuit_state == "half_open":
+                self._half_open_in_flight = False
+            self._cond.notify_all()
+
+    async def _record_success(self) -> None:
+        async with self._cond:
+            self._outcomes.append(True)
+            if self._circuit_state == "half_open":
+                self._half_open_ok += 1
+                if self._half_open_ok >= 2:
+                    self._circuit_state = "closed"
+                    self._outcomes.clear()
+            self._good_streak += 1
+            if self._good_streak >= self._limit:
+                self._good_streak = 0
+                self._limit = min(self.max_in_flight, self._limit + 1)
+
+    async def _record_rate_limit(self, wait_s: float) -> None:
+        async with self._cond:
+            self._good_streak = 0
+            self._limit = max(1, int(math.floor(self._limit * 0.7)))
+            self._cooldown_until = max(self._cooldown_until, time.monotonic() + wait_s)
+
+    async def _record_failure(self) -> None:
+        async with self._cond:
+            self._good_streak = 0
+            self._outcomes.append(False)
+            if self._circuit_state == "half_open":
+                self._circuit_state = "open"
+                self._circuit_open_until = time.monotonic() + self._circuit_cooldown
+            elif self._circuit_state == "closed" and len(self._outcomes) >= max(4, self._circuit_window // 2):
+                fails = sum(1 for ok in self._outcomes if not ok)
+                if (fails / len(self._outcomes)) >= self._circuit_failure_rate:
+                    self._circuit_state = "open"
+                    self._circuit_open_until = time.monotonic() + self._circuit_cooldown
 
     async def _synthesize_chunk(
         self,
@@ -935,30 +1505,54 @@ class BulbulSafeClient:
         opts: SpeakOptions,
     ) -> Tuple[bytes, Optional[str], List[str], List[str], int]:
         payload, guards = self.prepare_request(text, opts)
-        url = f"{self.base_url}/text-to-speech"
-        async with self._sem:
-            for attempt in range(self.max_retries + 1):
+        path = "/text-to-speech/stream" if opts.mode == "stream" else "/text-to-speech"
+        headers = {"api-subscription-key": self.api_key, "Content-Type": "application/json"}
+        body_bytes = json.dumps(payload).encode("utf-8")
+
+        for attempt in range(self.max_retries + 1):
+            await self._acquire()
+            sleep_after = 0.0
+            try:
                 try:
-                    status, hdrs, body = await asyncio.to_thread(self._post_json_sync, url, payload)
-                except (urllib.error.URLError, TimeoutError, OSError):
+                    status, hdrs, raw_data = await asyncio.to_thread(self._pool.post_json, path, headers, body_bytes)
+                except (TimeoutError, OSError, http.client.HTTPException):
+                    await self._record_failure()
                     if attempt < self.max_retries:
-                        await asyncio.sleep(0.75 * (2**attempt))
-                        continue
-                    raise
-                if status in (429, 503, 504) and attempt < self.max_retries:
-                    ra = hdrs.get("retry-after", "")
-                    wait_s = min(10, int(ra)) if ra.isdigit() else 0.75 * (2**attempt)
-                    await asyncio.sleep(wait_s)
-                    continue
-                if status >= 400:
-                    raise RuntimeError(f"HTTP {status}: {body[:260]}")
-                parsed = json.loads(body)
-                audio_b64 = (parsed.get("audios") or [""])[0]
-                wav_bytes = base64.b64decode(audio_b64)
-                rid = parsed.get("request_id") or hdrs.get("x-request-id")
-                warnings = parsed.get("warnings") or []
-                return wav_bytes, rid, list(warnings), guards, attempt
-        raise RuntimeError("HTTP 503: exhausted retries")
+                        sleep_after = random.uniform(0.15, min(8.0, 0.5 * (2**attempt)))
+                    else:
+                        raise
+                else:
+                    if status in (429, 502, 503, 504) and attempt < self.max_retries:
+                        ra = parse_retry_after(hdrs.get("retry-after", ""))
+                        wait_s = ra if ra is not None else random.uniform(0.2, min(10.0, 0.5 * (2**attempt)))
+                        if status == 429:
+                            await self._record_rate_limit(wait_s)
+                        else:
+                            await self._record_failure()
+                        sleep_after = wait_s
+                    elif status >= 400:
+                        if status >= 500 or status == 429:
+                            await self._record_failure()
+                        raise BulbulAPIError(status, raw_data.decode("utf-8", errors="replace")[:260])
+                    else:
+                        await self._record_success()
+                        if opts.mode == "stream":
+                            rid = hdrs.get("x-request-id")
+                            w_raw = hdrs.get("x-tts-warnings", "")
+                            warns = json.loads(w_raw) if w_raw.startswith("[") else []
+                            return raw_data, rid, list(warns), guards, attempt
+                        parsed = json.loads(raw_data.decode("utf-8"))
+                        audios = parsed.get("audios") or []
+                        if not audios or not audios[0]:
+                            raise BulbulError("Empty audio payload returned by API")
+                        audio = base64.b64decode(audios[0])
+                        rid = parsed.get("request_id") or hdrs.get("x-request-id")
+                        return audio, rid, list(parsed.get("warnings") or []), guards, attempt
+            finally:
+                await self._release()
+            if sleep_after > 0:
+                await asyncio.sleep(sleep_after)
+        raise BulbulAPIError(503, "exhausted retries")
 
     async def speak(self, long_text: str, opts: Optional[SpeakOptions] = None) -> SpeakResult:
         opts = opts or SpeakOptions()
@@ -967,20 +1561,34 @@ class BulbulSafeClient:
             long_text,
             map_aliases=opts.map_aliases,
             normalize_textbook=opts.normalize_textbook,
+            normalize_indic=opts.normalize_indic,
         )
         if not sanitized.text or not sanitized.has_speakable_text:
             raise ValueError("Input text is empty after sanitization")
 
-        chunks = chunk_text(sanitized.text, max_chars=opts.max_chars, carry_emotion=opts.carry_emotion)
+        model_cap = 2450 if opts.model == "bulbul:v4-flash" else 485
+        chunks = chunk_text(sanitized.text, max_chars=min(opts.max_chars, model_cap), carry_emotion=opts.carry_emotion)
         repairs = list(sanitized.repairs)
         codec = opts.output_audio_codec.lower()
         effective_opts = opts
-        if len(chunks) > 1 and codec != "wav":
-            repairs.append("Multi-chunk synthesis switched to WAV for clean PCM stitching")
-            codec = "wav"
-            effective_opts = SpeakOptions(**{**opts.__dict__, "output_audio_codec": "wav", "mode": "rest"})
+        if len(chunks) > 1:
+            if codec != "wav":
+                repairs.append("Multi-chunk synthesis switched to WAV for PCM stitching")
+                codec = "wav"
+            if opts.mode == "stream":
+                repairs.append("Multi-chunk synthesis switched from stream to REST for stitching")
+            effective_opts = SpeakOptions(**{**opts.__dict__, "output_audio_codec": codec, "mode": "rest"})
 
-        results = await asyncio.gather(*(self._synthesize_chunk(ch.text, effective_opts) for ch in chunks))
+        tasks = [asyncio.create_task(self._synthesize_chunk(ch.text, effective_opts)) for ch in chunks]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
         audio_parts: List[bytes] = []
         request_ids: List[str] = []
         warnings: List[str] = []
@@ -995,17 +1603,13 @@ class BulbulSafeClient:
                     repairs.append(g)
             retries += att
 
-        audio = stitch_wav_buffers(audio_parts, effective_opts.pause_sec) if codec == "wav" else b"".join(audio_parts)
+        audio = stitch_wav_buffers(audio_parts, effective_opts.pause_sec, crossfade=effective_opts.use_crossfade) if codec == "wav" else b"".join(audio_parts)
         raw_clipping = inspect_wav_clipping(audio) if codec == "wav" else None
         headroom_applied = False
-        if codec == "wav" and effective_opts.normalize_headroom:
-            scaled, applied = apply_headroom_ceiling(audio, effective_opts.headroom_ceiling_dbfs)
+        if codec == "wav" and (effective_opts.normalize_headroom or effective_opts.target_lufs is not None):
+            scaled, applied = apply_headroom_ceiling(audio, effective_opts.headroom_ceiling_dbfs, effective_opts.target_lufs)
             if applied:
                 headroom_applied = True
-                raw_clipped = raw_clipping.clipped_samples if raw_clipping else 0
-                repairs.append(
-                    f"Applied {effective_opts.headroom_ceiling_dbfs:.1f} dBFS output headroom ceiling (raw source clipped samples: {raw_clipped})"
-                )
                 audio = scaled
 
         clipping = raw_clipping
@@ -1016,19 +1620,11 @@ class BulbulSafeClient:
                 post.raw_clipped_samples = raw_clipping.clipped_samples
             clipping = post
 
-        mime = {"mp3": "audio/mpeg", "flac": "audio/flac", "aac": "audio/aac", "opus": "audio/opus"}.get(
-            codec, "audio/wav"
-        )
+        mime = {"mp3": "audio/mpeg", "flac": "audio/flac", "aac": "audio/aac", "opus": "audio/opus"}.get(codec, "audio/wav")
         return SpeakResult(
-            audio=audio,
-            mime_type=mime,
-            sanitized_text=sanitized.text,
-            repairs=repairs,
-            warnings=warnings,
-            request_ids=request_ids,
-            clipping=clipping,
-            total_ms=int((time.monotonic() - t0) * 1000),
-            chunks=len(chunks),
-            retries=retries,
-            headroom_applied=headroom_applied,
+            audio=audio, mime_type=mime, sanitized_text=sanitized.text, repairs=repairs,
+            warnings=warnings, request_ids=request_ids, clipping=clipping,
+            total_ms=int((time.monotonic() - t0) * 1000), chunks=len(chunks),
+            retries=retries, headroom_applied=headroom_applied,
+            aimd_final_limit=self._limit, circuit_state=self._circuit_state,
         )

@@ -17,9 +17,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Check core crate without companion feature
+        run: cargo check --lib --no-default-features
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
-      - name: Run unit and integration tests
+      - name: Run unit, integration, and parity tests
         run: cargo test --all-targets
-      - name: Build release binary
+      - name: Build release CLI
         run: cargo build --release --bin bulbul-safe
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python SDK tests and parity fixtures
+        run: python -m unittest discover -s sdk/python -v
