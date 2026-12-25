@@ -1,18 +1,23 @@
 [package]
 name = "bulbul-safe"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-description = "Production reliability Rust SDK, CLI, and 224-voice catalog for Sarvam AI Bulbul v4 Pro TTS."
+rust-version = "1.88"
+description = "Unofficial Rust SDK, CLI, DSP stitcher, and evaluation harness for Sarvam AI bulbul:v4-pro TTS."
 license = "MIT"
-keywords = ["sarvam-ai", "tts", "indian-languages", "accessibility", "audiobook"]
-categories = ["api-bindings", "multimedia::audio", "accessibility"]
+keywords = ["sarvam-ai", "tts", "speech", "indian-languages", "testing"]
+categories = ["api-bindings", "multimedia::audio", "command-line-utilities"]
+
+[features]
+default = ["companion"]
+companion = ["reqwest/multipart"]
 
 [dependencies]
 base64 = "0.22"
 dotenvy = "0.15"
 futures-util = "0.3"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "stream", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -25,3 +30,4 @@ tower-http = { version = "0.6", features = ["fs"] }
 [[example]]
 name = "drishtibook"
 path = "examples/drishtibook/main.rs"
+required-features = ["companion"]

@@ -1,9 +1,7 @@
-//! Pure-Rust 16-bit PCM WAV parser, stitcher, output headroom ceiling, and clipping inspector.
+//! Pure-Rust 16-bit PCM WAV parser, stitcher, headroom ceiling, and clipping inspector.
 //!
-//! Note on DSP honesty: preventing hard clipping at synthesis time requires keeping `loudness`
-//! within safe bounds (`<= 1.5` in `client.rs`). `apply_headroom_ceiling` uniformly scales peak
-//! amplitude down to a target ceiling (e.g. `-0.8 dBFS`) to protect downstream playback/mixers;
-//! it does **not** reconstruct waveforms that were already flat-topped by the upstream model.
+//! Pre-limiter values are exposed alongside post-limiter values (`raw_*` vs final) so
+//! callers can distinguish upstream synthesis clipping from local ceiling attenuation.
 
 use serde::Serialize;
 use thiserror::Error;
@@ -12,30 +10,48 @@ use thiserror::Error;
 pub enum WavError {
     #[error("WAV buffer too small ({0} bytes)")]
     TooShort(usize),
-    #[error("missing RIFF/WAVE fmt or data chunk")]
+    #[error("missing or invalid RIFF/WAVE fmt or data chunk")]
     MalformedHeader,
     #[error("no valid WAV chunks to stitch")]
     EmptyInput,
+    #[error("unsupported WAV audio format tag {0}; only uncompressed PCM (1) is supported")]
+    UnsupportedFormatTag(u16),
     #[error("unsupported WAV bit depth {0}; only 16-bit PCM is supported")]
     UnsupportedBitDepth(u16),
+    #[error("WAV PCM byte length ({0}) is odd; truncated 16-bit sample")]
+    OddPcmLength(usize),
+    #[error("WAV buffer exceeds 4 GiB RIFF size limit")]
+    SizeOverflow,
     #[error(
-        "WAV format mismatch: chunk {index} has {got_sr}Hz/{got_ch}ch vs {expected_sr}Hz/{expected_ch}ch"
+        "WAV format mismatch: chunk {index} has {got_sr}Hz/{got_ch}ch/{got_bps}bit vs {expected_sr}Hz/{expected_ch}ch/{expected_bps}bit"
     )]
     FormatMismatch {
         index: usize,
         expected_sr: u32,
         expected_ch: u16,
+        expected_bps: u16,
         got_sr: u32,
         got_ch: u16,
+        got_bps: u16,
     },
 }
 
 #[derive(Debug, Clone)]
 pub struct ParsedWav<'a> {
+    pub format_tag: u16,
     pub num_channels: u16,
     pub sample_rate: u32,
     pub bits_per_sample: u16,
     pub pcm: &'a [u8],
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedWav {
+    pub num_channels: u16,
+    pub sample_rate: u32,
+    pub bits_per_sample: u16,
+    pub samples: Vec<f64>,
     pub duration_sec: f64,
 }
 
@@ -48,43 +64,82 @@ pub struct ClippingReport {
     pub rms_db: f64,
     pub clipped_samples: usize,
     pub clip_pct: f64,
-    /// Pre-attenuation peak amplitude reported by the upstream audio before any headroom scaling.
+    /// Pre-limiter sample peak reported by the upstream audio before any scaling.
     pub raw_peak: f64,
-    /// Pre-attenuation sample count >= 32,760 before any headroom scaling.
+    /// Pre-limiter sample count >= 32,760 before any scaling.
     pub raw_clipped_samples: usize,
+    /// 4x oversampled true peak (dBTP) before and after DSP limiting.
+    pub raw_true_peak_dbtp: f64,
+    pub true_peak_dbtp: f64,
+    /// ITU-R BS.1770-4 integrated loudness (LUFS) before and after DSP limiting.
+    pub raw_lufs: f64,
+    pub lufs: f64,
+    pub dc_offset: f64,
+    pub active_speech_ratio: f64,
+    pub spectral_hf_ratio: f64,
 }
 
 fn find_chunk(buf: &[u8], tag: &[u8; 4]) -> Option<usize> {
     if buf.len() < 12 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
         return None;
     }
-    let mut pos = 12;
-    while pos + 8 <= buf.len() {
+    let mut pos = 12usize;
+    while pos.checked_add(8).is_some_and(|end| end <= buf.len()) {
         if &buf[pos..pos + 4] == tag {
             return Some(pos);
         }
         let size = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().ok()?) as usize;
-        pos = pos.saturating_add(8 + size + (size % 2));
+        let step = 8usize.checked_add(size)?.checked_add(size % 2)?;
+        pos = pos.checked_add(step)?;
     }
     None
 }
 
-fn encode_wav_header(sr: u32, ch: u16, bps: u16, pcm_len: usize) -> [u8; 44] {
-    let block_align = ch * (bps / 8);
+pub(crate) fn encode_wav_header(
+    sr: u32,
+    ch: u16,
+    bps: u16,
+    pcm_len: usize,
+) -> Result<[u8; 44], WavError> {
+    let riff_size = 36u32
+        .checked_add(u32::try_from(pcm_len).map_err(|_| WavError::SizeOverflow)?)
+        .ok_or(WavError::SizeOverflow)?;
+    let data_size = u32::try_from(pcm_len).map_err(|_| WavError::SizeOverflow)?;
+    let block_align = ch
+        .checked_mul(bps / 8)
+        .filter(|&v| v > 0)
+        .ok_or(WavError::MalformedHeader)?;
+    let byte_rate = sr
+        .checked_mul(block_align as u32)
+        .ok_or(WavError::SizeOverflow)?;
+
     let mut out = [0u8; 44];
     out[0..4].copy_from_slice(b"RIFF");
-    out[4..8].copy_from_slice(&(36u32 + pcm_len as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&riff_size.to_le_bytes());
     out[8..12].copy_from_slice(b"WAVE");
     out[12..16].copy_from_slice(b"fmt ");
     out[16..20].copy_from_slice(&16u32.to_le_bytes());
     out[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
     out[22..24].copy_from_slice(&ch.to_le_bytes());
     out[24..28].copy_from_slice(&sr.to_le_bytes());
-    out[28..32].copy_from_slice(&(sr * block_align as u32).to_le_bytes());
+    out[28..32].copy_from_slice(&byte_rate.to_le_bytes());
     out[32..34].copy_from_slice(&block_align.to_le_bytes());
     out[34..36].copy_from_slice(&bps.to_le_bytes());
     out[36..40].copy_from_slice(b"data");
-    out[40..44].copy_from_slice(&(pcm_len as u32).to_le_bytes());
+    out[40..44].copy_from_slice(&data_size.to_le_bytes());
+    Ok(out)
+}
+
+/// Encode normalized floating-point samples (`-1.0..=1.0`) as a 16-bit PCM WAV buffer.
+pub fn encode_wav_pcm16(sr: u32, ch: u16, samples: &[f64]) -> Vec<u8> {
+    let pcm_len = samples.len() * 2;
+    let header = encode_wav_header(sr.max(1), ch.max(1), 16, pcm_len).expect("valid wav size");
+    let mut out = Vec::with_capacity(44 + pcm_len);
+    out.extend_from_slice(&header);
+    for &s in samples {
+        let clamped = (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+        out.extend_from_slice(&clamped.to_le_bytes());
+    }
     out
 }
 
@@ -94,10 +149,16 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     }
     let fmt_pos = find_chunk(buf, b"fmt ").ok_or(WavError::MalformedHeader)?;
     let data_pos = find_chunk(buf, b"data").ok_or(WavError::MalformedHeader)?;
-    if fmt_pos + 24 > buf.len() || data_pos + 8 > buf.len() {
+    if fmt_pos.checked_add(24).is_none_or(|e| e > buf.len())
+        || data_pos.checked_add(8).is_none_or(|e| e > buf.len())
+    {
         return Err(WavError::MalformedHeader);
     }
 
+    let format_tag = u16::from_le_bytes([buf[fmt_pos + 8], buf[fmt_pos + 9]]);
+    if format_tag != 1 {
+        return Err(WavError::UnsupportedFormatTag(format_tag));
+    }
     let num_channels = u16::from_le_bytes([buf[fmt_pos + 10], buf[fmt_pos + 11]]);
     let sample_rate = u32::from_le_bytes([
         buf[fmt_pos + 12],
@@ -106,6 +167,13 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
         buf[fmt_pos + 15],
     ]);
     let bits_per_sample = u16::from_le_bytes([buf[fmt_pos + 22], buf[fmt_pos + 23]]);
+    if num_channels == 0 || sample_rate == 0 {
+        return Err(WavError::MalformedHeader);
+    }
+    if bits_per_sample != 16 {
+        return Err(WavError::UnsupportedBitDepth(bits_per_sample));
+    }
+
     let data_len = u32::from_le_bytes([
         buf[data_pos + 4],
         buf[data_pos + 5],
@@ -114,15 +182,19 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     ]) as usize;
 
     let start = data_pos + 8;
-    let end = (start + data_len).min(buf.len());
+    let end = start
+        .checked_add(data_len)
+        .unwrap_or(buf.len())
+        .min(buf.len());
     let pcm = &buf[start..end];
-    let bytes_per_sec = (sample_rate as usize
-        * num_channels.max(1) as usize
-        * (bits_per_sample.max(8) / 8) as usize)
-        .max(1);
+    if !pcm.len().is_multiple_of(2) {
+        return Err(WavError::OddPcmLength(pcm.len()));
+    }
+    let bytes_per_sec = sample_rate as usize * num_channels as usize * 2;
     let duration_sec = ((pcm.len() as f64 / bytes_per_sec as f64) * 100.0).round() / 100.0;
 
     Ok(ParsedWav {
+        format_tag,
         num_channels,
         sample_rate,
         bits_per_sample,
@@ -131,61 +203,54 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     })
 }
 
-/// Inspect a 16-bit PCM WAV buffer for peak amplitude, RMS dB, and hard clipping.
-pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
+/// Decode a 16-bit PCM WAV buffer into interleaved normalized `f64` samples (`-1.0..=1.0`).
+pub fn parse_wav_samples(buf: &[u8]) -> Result<DecodedWav, WavError> {
     let parsed = parse_wav(buf)?;
-    if parsed.bits_per_sample != 16 {
-        return Err(WavError::UnsupportedBitDepth(parsed.bits_per_sample));
-    }
-    let mut max_abs: i32 = 0;
-    let mut clipped_samples: usize = 0;
-    let mut sum_sq: f64 = 0.0;
-    let mut count: usize = 0;
-
+    let mut samples = Vec::with_capacity(parsed.pcm.len() / 2);
     for frame in parsed.pcm.as_chunks::<2>().0 {
-        let sample = i16::from_le_bytes(*frame) as i32;
-        let abs = sample.abs();
-        if abs > max_abs {
-            max_abs = abs;
-        }
-        if abs >= 32_760 {
-            clipped_samples += 1;
-        }
-        let norm = abs as f64 / 32_768.0;
-        sum_sq += norm * norm;
-        count += 1;
+        samples.push(i16::from_le_bytes(*frame) as f64 / 32_768.0);
     }
-
-    let rms = (sum_sq / count.max(1) as f64).sqrt();
-    let rms_db = if rms > 1e-6 {
-        20.0 * rms.log10()
-    } else {
-        -60.0
-    };
-
-    let peak = ((max_abs as f64 / 32_768.0) * 10_000.0).round() / 10_000.0;
-    Ok(ClippingReport {
-        sample_rate: parsed.sample_rate,
+    Ok(DecodedWav {
         num_channels: parsed.num_channels,
+        sample_rate: parsed.sample_rate,
+        bits_per_sample: parsed.bits_per_sample,
+        samples,
         duration_sec: parsed.duration_sec,
-        peak,
-        rms_db: (rms_db * 100.0).round() / 100.0,
-        clipped_samples,
-        clip_pct: ((clipped_samples as f64 / count.max(1) as f64) * 100_000.0).round() / 1000.0,
-        raw_peak: peak,
-        raw_clipped_samples: clipped_samples,
+    })
+}
+
+/// Inspect a 16-bit PCM WAV buffer for peak, RMS, hard clipping, true-peak (dBTP),
+/// and ITU-R BS.1770-4 loudness (LUFS).
+pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
+    let metrics = crate::dsp::measure_audio_metrics(buf)?;
+    let parsed = parse_wav(buf)?;
+    let count = parsed.pcm.len() / 2;
+
+    Ok(ClippingReport {
+        sample_rate: metrics.sample_rate,
+        num_channels: metrics.num_channels,
+        duration_sec: metrics.duration_sec,
+        peak: metrics.sample_peak,
+        rms_db: metrics.rms_db,
+        clipped_samples: metrics.clipped_samples,
+        clip_pct: ((metrics.clipped_samples as f64 / count.max(1) as f64) * 100_000.0).round()
+            / 1000.0,
+        raw_peak: metrics.sample_peak,
+        raw_clipped_samples: metrics.clipped_samples,
+        raw_true_peak_dbtp: metrics.true_peak_dbtp,
+        true_peak_dbtp: metrics.true_peak_dbtp,
+        raw_lufs: metrics.integrated_lufs,
+        lufs: metrics.integrated_lufs,
+        dc_offset: metrics.dc_offset,
+        active_speech_ratio: metrics.active_speech_ratio,
+        spectral_hf_ratio: metrics.spectral_hf_ratio,
     })
 }
 
 /// Apply uniform peak attenuation when audio exceeds `ceiling_dbfs` (e.g. `-0.8 dBFS`).
-///
-/// This protects downstream playback/mixers from full-scale peaks, though it cannot reconstruct
-/// harmonic distortion if samples were already flat-topped by upstream synthesis.
+/// Does not reconstruct waveforms already flat-topped by upstream synthesis.
 pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>, bool), WavError> {
     let parsed = parse_wav(buf)?;
-    if parsed.bits_per_sample != 16 {
-        return Err(WavError::UnsupportedBitDepth(parsed.bits_per_sample));
-    }
     let ceiling_linear = 10f64.powf(ceiling_dbfs.min(-0.1) / 20.0);
     let mut max_abs: f64 = 0.0;
     for frame in parsed.pcm.as_chunks::<2>().0 {
@@ -205,17 +270,17 @@ pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>,
         parsed.num_channels,
         parsed.bits_per_sample,
         parsed.pcm.len(),
-    ));
+    )?);
     for frame in parsed.pcm.as_chunks::<2>().0 {
         let s = i16::from_le_bytes(*frame) as f64;
-        let scaled = (s * gain).round().clamp(-32767.0, 32767.0) as i16;
+        let scaled = (s * gain).round().clamp(-32_767.0, 32_767.0) as i16;
         out.extend_from_slice(&scaled.to_le_bytes());
     }
     Ok((out, true))
 }
 
-/// Stitch multiple 16-bit PCM WAV chunks into one continuous WAV with breath pauses.
-/// Rejects mismatched sample rates or channel counts to prevent corrupted output.
+/// Stitch multiple 16-bit PCM WAV chunks into one continuous WAV with fixed silence gaps.
+/// Validates format tag, bit depth, sample rate, and channel count across all chunks.
 pub fn stitch_wav_buffers(chunks: &[Vec<u8>], pause_sec: f64) -> Result<Vec<u8>, WavError> {
     if chunks.is_empty() {
         return Err(WavError::EmptyInput);
@@ -230,14 +295,17 @@ pub fn stitch_wav_buffers(chunks: &[Vec<u8>], pause_sec: f64) -> Result<Vec<u8>,
         let p = parse_wav(c)?;
         if idx > 0
             && (p.sample_rate != parsed_list[0].sample_rate
-                || p.num_channels != parsed_list[0].num_channels)
+                || p.num_channels != parsed_list[0].num_channels
+                || p.bits_per_sample != parsed_list[0].bits_per_sample)
         {
             return Err(WavError::FormatMismatch {
                 index: idx,
                 expected_sr: parsed_list[0].sample_rate,
                 expected_ch: parsed_list[0].num_channels,
+                expected_bps: parsed_list[0].bits_per_sample,
                 got_sr: p.sample_rate,
                 got_ch: p.num_channels,
+                got_bps: p.bits_per_sample,
             });
         }
         parsed_list.push(p);
@@ -249,11 +317,21 @@ pub fn stitch_wav_buffers(chunks: &[Vec<u8>], pause_sec: f64) -> Result<Vec<u8>,
     let block_align = ch * (bps / 8);
     let pause_bytes = ((sr as f64 * pause_sec.max(0.0)) as usize) * block_align as usize;
 
-    let total_pcm: usize = parsed_list.iter().map(|p| p.pcm.len()).sum::<usize>()
-        + pause_bytes * parsed_list.len().saturating_sub(1);
+    let mut total_pcm = 0usize;
+    for p in &parsed_list {
+        total_pcm = total_pcm
+            .checked_add(p.pcm.len())
+            .ok_or(WavError::SizeOverflow)?;
+    }
+    let gap_total = pause_bytes
+        .checked_mul(parsed_list.len().saturating_sub(1))
+        .ok_or(WavError::SizeOverflow)?;
+    total_pcm = total_pcm
+        .checked_add(gap_total)
+        .ok_or(WavError::SizeOverflow)?;
 
     let mut out = Vec::with_capacity(44 + total_pcm);
-    out.extend_from_slice(&encode_wav_header(sr, ch, bps, total_pcm));
+    out.extend_from_slice(&encode_wav_header(sr, ch, bps, total_pcm)?);
 
     let silence = vec![0u8; pause_bytes];
     for (i, p) in parsed_list.iter().enumerate() {
@@ -271,7 +349,7 @@ mod tests {
 
     fn make_wav(samples: &[i16], sr: u32) -> Vec<u8> {
         let mut buf = Vec::with_capacity(44 + samples.len() * 2);
-        buf.extend_from_slice(&encode_wav_header(sr, 1, 16, samples.len() * 2));
+        buf.extend_from_slice(&encode_wav_header(sr, 1, 16, samples.len() * 2).unwrap());
         for s in samples {
             buf.extend_from_slice(&s.to_le_bytes());
         }
@@ -312,17 +390,39 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_bit_depth() {
+    fn rejects_unsupported_format_tag_and_bit_depth() {
         let mut wav = Vec::with_capacity(44 + 4);
-        wav.extend_from_slice(&encode_wav_header(22050, 1, 24, 4));
+        wav.extend_from_slice(&encode_wav_header(22050, 1, 24, 4).unwrap());
         wav.extend_from_slice(&[0u8; 4]);
         assert!(matches!(
             inspect_wav_clipping(&wav),
             Err(WavError::UnsupportedBitDepth(24))
         ));
         assert!(matches!(
-            apply_headroom_ceiling(&wav, -0.8),
+            stitch_wav_buffers(&[wav.clone()], 0.1),
             Err(WavError::UnsupportedBitDepth(24))
+        ));
+
+        let mut float_wav = make_wav(&[0, 0], 22050);
+        float_wav[20..22].copy_from_slice(&3u16.to_le_bytes()); // IEEE float
+        assert!(matches!(
+            parse_wav(&float_wav),
+            Err(WavError::UnsupportedFormatTag(3))
+        ));
+    }
+
+    #[test]
+    fn rejects_odd_pcm_length_and_zero_sample_rate() {
+        let mut odd = make_wav(&[1000, 2000], 22050);
+        odd[40..44].copy_from_slice(&3u32.to_le_bytes());
+        odd.pop();
+        assert!(matches!(parse_wav(&odd), Err(WavError::OddPcmLength(3))));
+
+        let mut zero_sr = make_wav(&[1000], 22050);
+        zero_sr[24..28].copy_from_slice(&0u32.to_le_bytes());
+        assert!(matches!(
+            parse_wav(&zero_sr),
+            Err(WavError::MalformedHeader)
         ));
     }
 }

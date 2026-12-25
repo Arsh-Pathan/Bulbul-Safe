@@ -1,11 +1,15 @@
 //! Input sanitizer for Sarvam AI `bulbul:v4-pro` TTS.
 //!
-//! Prevents verified Pre-GA silent failure modes:
-//! - Unknown `[BRACKET]` tags triggering neural gibberish (`[CHUCKLE]` -> `"chocolate"`)
-//! - HTML/SSML/unknown `<angle>` tags read aloud (`<b>` -> `"less than B greater than"`)
+//! Guards against live-probed pre-GA issues:
+//! - HTML/SSML tags read aloud verbatim (e.g. `<b>` -> `"less than B greater than"`)
+//! - Unrecognized `[BRACKET]` vocal directives spoken literally with `warnings: []`
 //! - Illegal closing sound tags (`[/LAUGH]`)
-//! - Markdown tables, code fences, HTML entities, and STEM textbook symbols
+//! - Markdown formatting, code fences, tables, HTML entities, and STEM notation
+//!
+//! Preserves prose math comparisons (`if x<y and y>z`), generics (`vector<int>`),
+//! logical OR (`a || b`), and editorial brackets (`[sic]`, `[Note]`, `[1]`).
 
+use crate::normalizer::normalize_indic_text;
 use regex::Regex;
 use serde::Serialize;
 use std::sync::OnceLock;
@@ -16,10 +20,105 @@ pub const VALID_EMOTION_TAGS: &[&str] = &[
 
 pub const VALID_SOUND_TAGS: &[&str] = &["LAUGH", "CRY", "SIGH", "COUGH"];
 
+const HTML_SSML_TAGS: &[&str] = &[
+    "b",
+    "i",
+    "u",
+    "s",
+    "em",
+    "strong",
+    "small",
+    "sub",
+    "sup",
+    "p",
+    "br",
+    "hr",
+    "div",
+    "span",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "a",
+    "img",
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "code",
+    "pre",
+    "blockquote",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "nav",
+    "main",
+    "aside",
+    "figure",
+    "figcaption",
+    "script",
+    "style",
+    "meta",
+    "link",
+    "head",
+    "body",
+    "html",
+    "title",
+    "label",
+    "input",
+    "button",
+    "select",
+    "option",
+    "textarea",
+    "form",
+    "mark",
+    "kbd",
+    "samp",
+    "var",
+    "abbr",
+    "cite",
+    "q",
+    "del",
+    "ins",
+    // SSML tags unsupported by Bulbul
+    "speak",
+    "break",
+    "prosody",
+    "emphasis",
+    "say-as",
+    "audio",
+    "phoneme",
+    "voice",
+    "mstts",
+    "lexicon",
+    "lookup",
+    "amazon",
+];
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SanitizeEvent {
+    pub rule_id: String,
+    pub count: usize,
+    pub sample: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct SanitizeOptions {
     pub map_aliases: bool,
     pub normalize_textbook: bool,
+    pub normalize_indic: bool,
     pub strip_all_tags: bool,
 }
 
@@ -28,6 +127,7 @@ impl Default for SanitizeOptions {
         Self {
             map_aliases: true,
             normalize_textbook: true,
+            normalize_indic: true,
             strip_all_tags: false,
         }
     }
@@ -36,10 +136,24 @@ impl Default for SanitizeOptions {
 #[derive(Debug, Clone, Serialize)]
 pub struct SanitizedText {
     pub text: String,
+    pub events: Vec<SanitizeEvent>,
     pub repairs: Vec<String>,
     pub char_count: usize,
     /// True if there is at least one non-tag alphanumeric/letter character to speak.
     pub has_speakable_text: bool,
+}
+
+fn push_event(events: &mut Vec<SanitizeEvent>, rule_id: &str, sample: impl Into<String>) {
+    let s = sample.into();
+    if let Some(ev) = events.iter_mut().find(|e| e.rule_id == rule_id) {
+        ev.count += 1;
+    } else {
+        events.push(SanitizeEvent {
+            rule_id: rule_id.to_string(),
+            count: 1,
+            sample: s,
+        });
+    }
 }
 
 fn map_emotion_alias(token: &str) -> Option<&'static str> {
@@ -55,8 +169,6 @@ fn map_emotion_alias(token: &str) -> Option<&'static str> {
     }
 }
 
-/// Only unambiguous stage directions are mapped from parenthetical text so ordinary
-/// adjectives such as `(soft)`, `(mad)`, `(afraid)`, or `(puzzled)` remain literal prose.
 fn map_paren_direction(token: &str) -> Option<(&'static str, bool)> {
     match token {
         "whispering" | "hushed" => Some(("whisper", false)),
@@ -84,9 +196,68 @@ fn map_sound_alias(token: &str) -> Option<&'static str> {
     }
 }
 
+fn is_prose_bracket(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    matches!(
+        lower.as_str(),
+        "sic"
+            | "note"
+            | "ref"
+            | "refs"
+            | "citation needed"
+            | "ed"
+            | "eds"
+            | "sic."
+            | "a"
+            | "b"
+            | "c"
+            | "d"
+    )
+}
+
+fn is_likely_vocal_bracket(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Strip ALL_CAPS directives (e.g. [YAWN], [SNEEZE], [MUSIC], [CHUCKLE]) or known aliases.
+    let all_upper = trimmed
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c == ' ' || c == '_' || c == '-');
+    let lower = trimmed.to_lowercase();
+    all_upper
+        || map_sound_alias(&lower).is_some()
+        || map_emotion_alias(&lower).is_some()
+        || matches!(
+            lower.as_str(),
+            "yawn"
+                | "sneeze"
+                | "cough"
+                | "applause"
+                | "music"
+                | "pause"
+                | "silence"
+                | "gasp"
+                | "snort"
+                | "chuckle"
+                | "giggle"
+                | "groan"
+                | "grunt"
+                | "cheering"
+                | "laughter"
+        )
+}
+
 fn re_code_fence() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?s)```[a-zA-Z0-9_-]*\r?\n.*?```").unwrap())
+    R.get_or_init(|| Regex::new(r"(?s)```[a-zA-Z0-9_-]*\r?\n.*?```|```[^`\n]+```").unwrap())
 }
 fn re_html_comment() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -96,9 +267,13 @@ fn re_doctype() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?is)<!DOCTYPE[^>]*>").unwrap())
 }
-fn re_numeric_entity() -> &'static Regex {
+fn re_numeric_dec_entity() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"&#([0-9]{2,6});").unwrap())
+}
+fn re_numeric_hex_entity() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)&#x([0-9a-f]{2,6});").unwrap())
 }
 fn re_script_style() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -108,17 +283,29 @@ fn re_md_table_sep() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]*$").unwrap())
 }
+fn re_md_image() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").unwrap())
+}
 fn re_md_link() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\[([^\]]+)\]\(https?://[^)]+\)").unwrap())
+    R.get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap())
 }
 fn re_md_heading() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?m)^#{1,6}\s+").unwrap())
 }
+fn re_md_blockquote() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?m)^>\s+").unwrap())
+}
 fn re_md_bold() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`").unwrap())
+    R.get_or_init(|| Regex::new(r"\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|`([^`]+)`").unwrap())
+}
+fn re_md_italic() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)").unwrap())
 }
 fn re_md_bullet() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -130,15 +317,34 @@ fn re_paren_dir() -> &'static Regex {
 }
 fn re_angle_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)([^>]*)>").unwrap())
+    R.get_or_init(|| Regex::new(r"<(/?)([A-Za-z][A-Za-z0-9_:-]*)([^>]*)>").unwrap())
+}
+fn re_valid_bulbul_angle() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>").unwrap()
+    })
+}
+fn re_valid_bulbul_bracket() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\[(?:LAUGH|CRY|SIGH|COUGH)\]").unwrap())
 }
 fn re_bracket_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\[(/?)([A-Za-z][A-Za-z\s_-]{0,24})\]").unwrap())
+    R.get_or_init(|| Regex::new(r"\[(/?)([A-Za-z0-9][A-Za-z0-9\s_-]{0,24})\]").unwrap())
 }
 fn re_power() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\b([A-Za-z0-9]+)\^([0-9]+)\b").unwrap())
+    R.get_or_init(|| Regex::new(r"([A-Za-z0-9]+)\^(-?[A-Za-z0-9]+)").unwrap())
+}
+fn re_escaped_emotion_tag() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:&lt;|&#0*60;|&#x0*3c;)/?(?:happy|sad|angry|fear|confused|lust|whisper|shout)(?:&gt;|&#0*62;|&#x0*3e;)",
+        )
+        .unwrap()
+    })
 }
 fn re_spaces() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -149,81 +355,172 @@ fn re_newlines() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"\n{3,}").unwrap())
 }
 
-/// Remove all valid Bulbul tags to check if any real speakable characters remain.
+fn decode_entities(input: &str) -> (String, bool) {
+    let mut text = input.to_string();
+    for (ent, val) in [
+        ("&deg;", "°"),
+        ("&le;", "≤"),
+        ("&ge;", "≥"),
+        ("&ne;", "≠"),
+        ("&times;", "×"),
+        ("&divide;", "÷"),
+        ("&plusmn;", "±"),
+        ("&sup2;", "²"),
+        ("&sup3;", "³"),
+        ("&radic;", "√"),
+        ("&infin;", "∞"),
+        ("&copy;", "©"),
+        ("&nbsp;", " "),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&rsquo;", "'"),
+        ("&lsquo;", "'"),
+        ("&rdquo;", "\""),
+        ("&ldquo;", "\""),
+        ("&mdash;", " — "),
+        ("&ndash;", " - "),
+        ("&hellip;", "..."),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", " and "),
+    ] {
+        if text.contains(ent) {
+            text = text.replace(ent, val);
+        }
+    }
+    text = re_numeric_hex_entity()
+        .replace_all(&text, |caps: &regex::Captures| {
+            u32::from_str_radix(&caps[1], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| caps[0].to_string())
+        })
+        .into_owned();
+    text = re_numeric_dec_entity()
+        .replace_all(&text, |caps: &regex::Captures| {
+            caps[1]
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| caps[0].to_string())
+        })
+        .into_owned();
+    let changed = text != input;
+    (text, changed)
+}
+
+/// Remove only valid Bulbul emotion and sound tags to measure speakable text length.
 pub fn strip_bulbul_tags(text: &str) -> String {
-    let without_angle = re_angle_tag().replace_all(text, " ");
-    let without_bracket = re_bracket_tag().replace_all(&without_angle, " ");
+    let without_angle = re_valid_bulbul_angle().replace_all(text, " ");
+    let without_bracket = re_valid_bulbul_bracket().replace_all(&without_angle, " ");
     re_spaces()
         .replace_all(&without_bracket, " ")
         .trim()
         .to_string()
 }
 
-/// Sanitize arbitrary input text for safe `bulbul:v4-pro` synthesis.
+/// Sanitize arbitrary input text for safe `bulbul:v4-pro` / `bulbul:v4-flash` synthesis.
 pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText {
-    let mut repairs = Vec::new();
-    let mut text = input.to_string();
+    let mut events = Vec::new();
+    let mut text = input.replace("\r\n", "\n").replace('\r', "\n");
 
-    // 1. Remove zero-width / BOM Unicode characters
+    // 1. Remove zero-width space / BOM Unicode characters (preserve Indic ZWNJ/ZWJ).
     let stripped_zw: String = text
         .chars()
-        .filter(|c| !matches!(*c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+        .filter(|c| !matches!(*c, '\u{200B}' | '\u{FEFF}'))
         .collect();
     if stripped_zw != text {
-        repairs.push("Removed zero-width Unicode characters".to_string());
+        push_event(&mut events, "strip_zero_width", "zero-width Unicode");
         text = stripped_zw;
     }
 
-    // 2. Strip HTML comments, <!DOCTYPE>, and <script>/<style> blocks completely
+    // 2. Decode entities BEFORE stripping HTML/SSML tags so `&lt;b&gt;` cannot
+    //    resurface as a live `<b>` tag. Also neutralize escaped Bulbul emotion tags
+    //    (`&lt;angry&gt;`) so untrusted text cannot inject prosody directives.
+    let before_esc_emo = text.clone();
+    text = re_escaped_emotion_tag()
+        .replace_all(&text, " ")
+        .into_owned();
+    if text != before_esc_emo {
+        push_event(&mut events, "strip_escaped_emotion_tag", "&lt;emotion&gt;");
+    }
+    let (decoded, ent_changed) = decode_entities(&text);
+    if ent_changed {
+        push_event(&mut events, "decode_html_entities", "HTML entities");
+        text = decoded;
+    }
+
+    // 3. Strip HTML comments, <!DOCTYPE>, and <script>/<style> blocks completely
     let before_blocks = text.clone();
     text = re_html_comment().replace_all(&text, " ").into_owned();
     text = re_doctype().replace_all(&text, " ").into_owned();
     text = re_script_style().replace_all(&text, " ").into_owned();
     if text != before_blocks {
-        repairs.push("Removed HTML comments/DOCTYPE/<script>/<style> blocks".to_string());
+        push_event(
+            &mut events,
+            "strip_html_blocks",
+            "comment/DOCTYPE/script/style",
+        );
     }
 
-    // 3. Replace fenced code blocks with a clean spoken placeholder
+    // 4. Replace fenced code blocks (multi-line and single-line)
     let before_code = text.clone();
     text = re_code_fence()
-        .replace_all(&text, " (code example omitted for audio) ")
+        .replace_all(&text, " code block omitted. ")
         .into_owned();
     if text != before_code {
-        repairs.push("Replaced Markdown code fences with spoken placeholder".to_string());
+        push_event(&mut events, "replace_code_fence", "code fence");
     }
 
-    // 4. Strip Markdown tables, headings, links, bold/italic, bullets
+    // 5. Strip Markdown tables (without touching `a || b`), images, links, headings, emphasis
     let before_md = text.clone();
     text = re_md_table_sep().replace_all(&text, "").into_owned();
     text = text
         .lines()
         .map(|line| {
-            if line.matches('|').count() >= 2 {
-                line.replace('|', ", ")
+            let trimmed = line.trim();
+            let looks_like_table = !trimmed.contains("||")
+                && trimmed.matches('|').count() >= 2
+                && (trimmed.starts_with('|') || trimmed.ends_with('|'));
+            if looks_like_table {
+                trimmed
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             } else {
                 line.to_string()
             }
         })
         .collect::<Vec<_>>()
         .join("\n");
+    text = re_md_image().replace_all(&text, "$1").into_owned();
     text = re_md_link().replace_all(&text, "$1").into_owned();
     text = re_md_heading().replace_all(&text, "").into_owned();
+    text = re_md_blockquote().replace_all(&text, "").into_owned();
     text = re_md_bold()
         .replace_all(&text, |caps: &regex::Captures| {
             caps.get(1)
                 .or_else(|| caps.get(2))
                 .or_else(|| caps.get(3))
+                .or_else(|| caps.get(4))
                 .map(|m| m.as_str())
                 .unwrap_or("")
                 .to_string()
         })
         .into_owned();
+    text = re_md_italic().replace_all(&text, "$1$2$3").into_owned();
     text = re_md_bullet().replace_all(&text, "").into_owned();
     if text != before_md {
-        repairs.push("Stripped Markdown formatting".to_string());
+        push_event(&mut events, "strip_markdown", "Markdown syntax");
     }
 
-    // 5. Convert unambiguous parenthetical stage directions, e.g. (whispering), (laughs)
+    // 6. Convert unambiguous parenthetical stage directions, e.g. (whispering), (laughs)
     if !opts.strip_all_tags && opts.map_aliases {
         text = re_paren_dir()
             .replace_all(&text, |caps: &regex::Captures| {
@@ -231,10 +528,18 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
                 let key = caps[1].trim().to_lowercase();
                 if let Some((mapped, is_sound)) = map_paren_direction(&key) {
                     if is_sound {
-                        repairs.push(format!("Mapped {full} -> [{mapped}]"));
+                        push_event(
+                            &mut events,
+                            "map_paren_sound",
+                            format!("{full} -> [{mapped}]"),
+                        );
                         return format!("[{mapped}]");
                     }
-                    repairs.push(format!("Mapped {full} -> <{mapped}>"));
+                    push_event(
+                        &mut events,
+                        "map_paren_emotion",
+                        format!("{full} -> <{mapped}>"),
+                    );
                     return format!("<{mapped}>");
                 }
                 full.to_string()
@@ -242,7 +547,7 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             .into_owned();
     }
 
-    // 6. Filter <angle> tags (allow 8 valid emotions, strip HTML/SSML/unknown tags)
+    // 7. Filter <angle> tags using allowlist so math (`x<y and y>z`) and generics (`vector<int>`) survive.
     text = re_angle_tag()
         .replace_all(&text, |caps: &regex::Captures| {
             let full = &caps[0];
@@ -251,84 +556,113 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             let attrs = caps[3].trim();
             let is_close = slash == "/";
 
-            if opts.strip_all_tags {
-                repairs.push(format!("Stripped tag {full}"));
-                return " ".to_string();
-            }
-            if attrs.is_empty() && VALID_EMOTION_TAGS.contains(&name.as_str()) {
+            if VALID_EMOTION_TAGS.contains(&name.as_str()) && attrs.is_empty() {
+                if opts.strip_all_tags {
+                    push_event(&mut events, "strip_emotion_tag", full);
+                    return " ".to_string();
+                }
                 return if is_close {
                     format!("</{name}>")
                 } else {
                     format!("<{name}>")
                 };
             }
+
             if attrs.is_empty() && opts.map_aliases {
                 if let Some(emo) = map_emotion_alias(&name) {
+                    if opts.strip_all_tags {
+                        push_event(&mut events, "strip_emotion_alias", full);
+                        return " ".to_string();
+                    }
                     let mapped = if is_close {
                         format!("</{emo}>")
                     } else {
                         format!("<{emo}>")
                     };
-                    repairs.push(format!("Mapped {full} -> {mapped}"));
+                    push_event(
+                        &mut events,
+                        "map_emotion_alias",
+                        format!("{full} -> {mapped}"),
+                    );
                     return mapped;
                 }
                 if !is_close && let Some(snd) = map_sound_alias(&name) {
-                    repairs.push(format!("Mapped {full} -> [{snd}]"));
+                    if opts.strip_all_tags {
+                        push_event(&mut events, "strip_sound_alias", full);
+                        return " ".to_string();
+                    }
+                    push_event(&mut events, "map_sound_alias", format!("{full} -> [{snd}]"));
                     return format!("[{snd}]");
                 }
             }
-            repairs.push(format!(
-                "Removed unsupported HTML/SSML/tag {full} (prevents literal read-out)"
-            ));
-            " ".to_string()
+
+            let base_tag = name.split(':').next().unwrap_or(name.as_str());
+            let looks_like_markup = attrs.is_empty() || attrs == "/" || attrs.contains('=');
+            if looks_like_markup
+                && (HTML_SSML_TAGS.contains(&name.as_str()) || HTML_SSML_TAGS.contains(&base_tag))
+            {
+                push_event(&mut events, "strip_html_ssml_tag", full);
+                return " ".to_string();
+            }
+
+            // Preserve non-HTML angle tokens such as `vector<int>` or `x<y and y>z`.
+            full.to_string()
         })
         .into_owned();
 
-    // 7. Filter [BRACKET] sound tags (prevent verified neural gibberish)
+    // 8. Filter [BRACKET] sound tags while preserving prose brackets like `[sic]`, `[Note]`, `[1]`.
     text = re_bracket_tag()
         .replace_all(&text, |caps: &regex::Captures| {
             let full = &caps[0];
             let slash = &caps[1];
-            let upper = caps[2].trim().to_uppercase();
-            let lower = caps[2].trim().to_lowercase();
+            let inner = caps[2].trim();
+            let upper = inner.to_uppercase();
+            let lower = inner.to_lowercase();
 
-            if opts.strip_all_tags {
-                repairs.push(format!("Stripped sound tag {full}"));
-                return " ".to_string();
-            }
-            if slash == "/" {
-                repairs.push(format!(
-                    "Removed illegal closing sound tag {full} (sound tags must never close)"
-                ));
-                return " ".to_string();
-            }
             if VALID_SOUND_TAGS.contains(&upper.as_str()) {
+                if slash == "/" {
+                    push_event(&mut events, "strip_closing_sound_tag", full);
+                    return " ".to_string();
+                }
+                if opts.strip_all_tags {
+                    push_event(&mut events, "strip_sound_tag", full);
+                    return " ".to_string();
+                }
                 return format!("[{upper}]");
+            }
+            if is_prose_bracket(inner) {
+                return full.to_string();
             }
             if opts.map_aliases
                 && let Some(snd) = map_sound_alias(&lower)
             {
-                repairs.push(format!("Mapped {full} -> [{snd}]"));
+                if opts.strip_all_tags || slash == "/" {
+                    push_event(&mut events, "strip_sound_alias", full);
+                    return " ".to_string();
+                }
+                push_event(&mut events, "map_sound_alias", format!("{full} -> [{snd}]"));
                 return format!("[{snd}]");
             }
-            repairs.push(format!(
-                "Removed unsupported bracket tag {full} (prevents neural gibberish)"
-            ));
-            " ".to_string()
+            if is_likely_vocal_bracket(inner) {
+                push_event(&mut events, "strip_unknown_bracket_tag", full);
+                return " ".to_string();
+            }
+            full.to_string()
         })
         .into_owned();
 
-    // 8. Decode math-symbol HTML entities before STEM normalization
-    let before_math_ent = text.clone();
-    text = text
-        .replace("&deg;", "°")
-        .replace("&le;", "≤")
-        .replace("&ge;", "≥");
-    if text != before_math_ent {
-        repairs.push("Decoded HTML math entities (&deg;/&le;/&ge;)".to_string());
+    // 9. Optional Indic / Indian-English text normalization (tags remain masked inside)
+    if opts.normalize_indic {
+        let norm = normalize_indic_text(&text);
+        if norm.text != text {
+            text = norm.text;
+            for ev in norm.events {
+                push_event(&mut events, &ev.rule_id, ev.sample);
+            }
+        }
     }
 
-    // 9. Normalize textbook math/science notation for natural accessible speech
+    // 10. Normalize textbook math/science notation with safe trailing spaces
     if opts.normalize_textbook {
         let before_sym = text.clone();
         for (sym, spoken) in [
@@ -341,12 +675,12 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             ("÷", " divided by "),
             ("→", " gives "),
             ("⇒", " implies "),
-            ("²", " squared"),
-            ("³", " cubed"),
+            ("²", " squared "),
+            ("³", " cubed "),
             ("√", " square root of "),
             ("∞", " infinity "),
-            ("°C", " degrees Celsius"),
-            ("°F", " degrees Fahrenheit"),
+            ("°C", " degrees Celsius "),
+            ("°F", " degrees Fahrenheit "),
         ] {
             if text.contains(sym) {
                 text = text.replace(sym, spoken);
@@ -363,50 +697,27 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             })
             .into_owned();
         if text != before_sym {
-            repairs.push("Normalized textbook math/science symbols for speech".to_string());
+            push_event(&mut events, "normalize_stem_symbols", "STEM symbols");
         }
     }
 
-    // 10. Decode remaining HTML entities cleanly (after tag stripping so &lt;/&gt; are safe)
-    let before_ent = text.clone();
-    text = text
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", " and ")
-        .replace("&nbsp;", " ")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&mdash;", " — ")
-        .replace("&ndash;", " - ")
-        .replace("&hellip;", "...");
-    text = re_numeric_entity()
-        .replace_all(&text, |caps: &regex::Captures| {
-            caps[1]
-                .parse::<u32>()
-                .ok()
-                .and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| caps[0].to_string())
-        })
-        .into_owned();
-    if text != before_ent {
-        repairs.push("Decoded HTML entities for natural speech".to_string());
-    }
-
     // 11. Collapse whitespace while preserving paragraph structure
-    text = text.replace("\r\n", "\n");
     text = re_spaces().replace_all(&text, " ").into_owned();
     text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
     text = re_newlines().replace_all(&text, "\n\n").into_owned();
     text = text.trim().to_string();
 
+    let repairs = events
+        .iter()
+        .map(|e| format!("{} ({}x: {})", e.rule_id, e.count, e.sample))
+        .collect();
     let char_count = text.chars().count();
     let speakable = strip_bulbul_tags(&text);
     let has_speakable_text = speakable.chars().any(|c| c.is_alphanumeric());
 
     SanitizedText {
         text,
+        events,
         repairs,
         char_count,
         has_speakable_text,
@@ -418,12 +729,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_html_ssml_and_gibberish_brackets() {
+    fn strips_html_ssml_and_unknown_vocal_brackets() {
         let input = "<b>Hello</b> <break time='1s'/> [YAWN] [SNEEZE] (whispering) Secret [GIGGLE]!";
         let out = sanitize_for_bulbul(input, &SanitizeOptions::default());
         assert_eq!(out.text, "Hello <whisper> Secret [LAUGH]!");
         assert!(out.has_speakable_text);
-        assert!(out.repairs.len() >= 4);
+        assert!(out.events.len() >= 4);
     }
 
     #[test]
@@ -436,24 +747,41 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_stem_symbols_for_textbooks() {
-        let input = "## Chapter 1\nIf **x^2 + y² ≥ 10** at -5°C → check √16.";
+    fn normalizes_stem_symbols_with_safe_spacing() {
+        let input = "## Chapter 1\nIf **x^2 + y²z ≥ 10** and 10^-3 at -5°C → √16.";
         let out = sanitize_for_bulbul(input, &SanitizeOptions::default());
         assert!(out.text.contains("x squared"));
-        assert!(out.text.contains("y squared"));
+        assert!(out.text.contains("y squared z"));
+        assert!(out.text.contains("10 to the power -3"));
         assert!(out.text.contains("greater than or equal to"));
         assert!(out.text.contains("degrees Celsius"));
         assert!(out.text.contains("square root of 16"));
     }
 
     #[test]
+    fn escaped_html_never_becomes_live_tag_and_math_survives() {
+        let input = "Escaped &lt;b&gt;bold&lt;/b&gt; and &lt;angry&gt;stay safe&lt;/angry&gt; &#60;angry&#62;num&#60;/angry&#62; &#x3C;sad&#x3E;hex&#x3C;/sad&#x3E;; check if a<b and b>z, vector<int> v, a || b, ZWJ \u{200D} ZWNJ \u{200C}, and quote [sic].";
+        let out = sanitize_for_bulbul(input, &SanitizeOptions::default());
+        assert!(!out.text.contains("<b>"));
+        assert!(!out.text.contains("</b>"));
+        assert!(!out.text.contains("<angry>"));
+        assert!(!out.text.contains("<sad>"));
+        assert!(out.text.contains("if a<b and b>z"));
+        assert!(out.text.contains("vector<int> v"));
+        assert!(out.text.contains("a || b"));
+        assert!(out.text.contains('\u{200D}'));
+        assert!(out.text.contains('\u{200C}'));
+        assert!(out.text.contains("[sic]"));
+    }
+
+    #[test]
     fn handles_html_scripts_code_fences_and_tag_only_input() {
-        let html = "<style>body{color:red}</style><script>alert(1)</script><p>Read &amp; learn&mdash;now.</p>\n```rust\nfn main(){}\n```\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |";
+        let html = "<style>body{color:red}</style><script>alert(1)</script><p>Read &amp; learn&mdash;now.</p>\n```rust\nfn main(){}\n```\n```inline()```\n| Col A | Col B |\n| --- | --- |\n| 1 | 2 |";
         let out = sanitize_for_bulbul(html, &SanitizeOptions::default());
         assert!(!out.text.contains("color:red"));
         assert!(!out.text.contains("alert(1)"));
         assert!(out.text.contains("Read and learn"));
-        assert!(out.text.contains("code example omitted for audio"));
+        assert!(out.text.contains("code block omitted"));
         assert!(!out.text.contains("|"));
 
         let tag_only =
@@ -462,18 +790,16 @@ mod tests {
     }
 
     #[test]
-    fn strips_html_comments_doctype_entities_and_preserves_prose_adjectives() {
-        let input = "<!DOCTYPE html><!-- hidden comment -->Water boils at 100&deg;C &amp; x &ge; 5 &le; 10, note &lt;ok&gt; &#169; (soft) cloth | single pipe.";
+    fn strips_comments_doctype_hex_entities_and_preserves_adjectives() {
+        let input = "<!DOCTYPE html><!-- hidden -->Water boils at 100&deg;C &amp; x &ge; 5 &le; 10, &#xA9; &#x2019; (soft) cloth.";
         let out = sanitize_for_bulbul(input, &SanitizeOptions::default());
         assert!(!out.text.contains("DOCTYPE"));
-        assert!(!out.text.contains("hidden comment"));
+        assert!(!out.text.contains("hidden"));
         assert!(out.text.contains("100 degrees Celsius"));
         assert!(out.text.contains("greater than or equal to 5"));
         assert!(out.text.contains("less than or equal to 10"));
-        assert!(out.text.contains("<ok>"));
         assert!(out.text.contains("©"));
         assert!(out.text.contains("(soft) cloth"));
         assert!(!out.text.contains("<whisper>"));
-        assert!(out.text.contains(" | single pipe."));
     }
 }

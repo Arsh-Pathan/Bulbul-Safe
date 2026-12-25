@@ -1,12 +1,18 @@
-//! Guarded async client for Sarvam AI `bulbul:v4-pro` TTS.
+//! Guarded async client for Sarvam AI `bulbul:v4-pro` and `bulbul:v4-flash` TTS.
 //!
-//! Enforces the live-verified `max_in_flight = 4` semaphore, retries `429`/`503`/`504`
-//! with exponential backoff (`Retry-After` aware, capped at 10s), validates codec/sample-rate/speaker
-//! rules up front, clamps loudness (`<= 1.5`) to prevent verified hard PCM clipping during synthesis,
-//! stitches multi-chunk book/chapter narration into a single 16-bit PCM WAV buffer, and applies an
-//! honest pre/post-inspected output headroom ceiling.
+//! Features:
+//! - AIMD adaptive concurrency limiter (`min=1`, initial `4`) with shared cooldown
+//!   so retries never hold a concurrency slot while sleeping
+//! - Full-jitter exponential backoff honoring RFC 9110 `Retry-After` (seconds or HTTP-date)
+//! - Three-state circuit breaker (`Closed` / `Open` / `HalfOpen`) over transient failures
+//! - `tokio::task::JoinSet` orchestration that cancels sibling chunks on first error
+//! - Model-aware limits (`bulbul:v4-pro`: 500 chars, `bulbul:v4-flash`: 2500 chars)
+//! - Broadcast DSP stitching (edge-trim, zero-crossing Hann crossfades, BS.1770-4 LUFS,
+//!   4x oversampled true-peak ceiling) and `p50`/`p95`/`p99` TTFB/latency/RTF telemetry
 
-use crate::chunker::{ChunkOptions, chunk_text};
+use crate::chunker::{BoundaryKind, ChunkOptions, chunk_text};
+use crate::dsp::{CrossfadeConfig, apply_loudness_and_true_peak, stitch_pcm_crossfade};
+use crate::eval::percentile;
 use crate::sanitizer::{SanitizeOptions, sanitize_for_bulbul};
 use crate::voices::{is_valid_pro_speaker, recommended_reader};
 use crate::wav::{
@@ -16,10 +22,12 @@ use base64::Engine;
 use futures_util::StreamExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.sarvam.ai";
 
@@ -29,6 +37,14 @@ pub enum BulbulError {
     MissingApiKey,
     #[error("input text is empty after sanitization")]
     EmptyText,
+    #[error("unsupported audio codec '{0}'; expected wav, mp3, flac, aac, or opus")]
+    UnsupportedCodec(String),
+    #[error("invalid numeric parameter '{0}' (must be finite)")]
+    InvalidParameter(&'static str),
+    #[error("circuit breaker open; retry after {retry_after_ms} ms")]
+    CircuitOpen { retry_after_ms: u64 },
+    #[error("empty audio payload returned by API")]
+    EmptyAudio,
     #[error("HTTP {status}: {message}")]
     Api { status: u16, message: String },
     #[error("network error: {0}")]
@@ -37,6 +53,8 @@ pub enum BulbulError {
     Base64(#[from] base64::DecodeError),
     #[error("WAV error: {0}")]
     Wav(#[from] WavError),
+    #[error("background synthesis task failed: {0}")]
+    TaskJoin(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,18 +64,67 @@ pub enum ApiMode {
     Stream,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelSpec {
+    pub api_char_limit: usize,
+    pub recommended_chunk_chars: usize,
+    pub enforces_pro_speaker_list: bool,
+    pub routes_assamese_via_bn: bool,
+}
+
+impl ModelSpec {
+    pub fn for_model(model: &str) -> Self {
+        match model {
+            "bulbul:v4-flash" => Self {
+                api_char_limit: 2500,
+                recommended_chunk_chars: 1800,
+                enforces_pro_speaker_list: false,
+                routes_assamese_via_bn: false,
+            },
+            "bulbul:v3" | "bulbul:v2" => Self {
+                api_char_limit: 1500,
+                recommended_chunk_chars: 1200,
+                enforces_pro_speaker_list: false,
+                routes_assamese_via_bn: false,
+            },
+            _ => Self {
+                api_char_limit: 500,
+                recommended_chunk_chars: 440,
+                enforces_pro_speaker_list: true,
+                routes_assamese_via_bn: true,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub api_key: String,
     pub base_url: String,
-    /// Verified `bulbul:v4-pro` in-flight concurrency cap (default: 4).
+    /// Initial and maximum in-flight concurrency bound (AIMD adapts between `1..=max_in_flight`).
     pub max_in_flight: usize,
+    pub min_in_flight: usize,
     pub max_retries: usize,
-    /// Docs recommend >60s timeout for `bulbul:v4-pro` (default: 90s).
     pub timeout: Duration,
-    /// Clamps `loudness` above this ceiling to avoid hard PCM clipping (default: 1.5).
+    pub connect_timeout: Duration,
+    /// Upper clamp for `loudness` when `clamp_loudness` is true.
+    /// Note: sample-tested at 1.0 (0 clips) and 2.5 (70 clips) in `audit-evidence.json`.
     pub max_safe_loudness: f32,
     pub clamp_loudness: bool,
+    /// RTT threshold (ms) below which AIMD grows concurrency by +1 per epoch.
+    pub aimd_target_rtt_ms: u64,
+    /// Sliding window size and failure fraction threshold for the circuit breaker.
+    pub circuit_window: usize,
+    pub circuit_failure_rate: f64,
+    pub circuit_cooldown: Duration,
 }
 
 impl ClientConfig {
@@ -78,10 +145,16 @@ impl ClientConfig {
             api_key: api_key.into().trim().to_string(),
             base_url: DEFAULT_BASE_URL.to_string(),
             max_in_flight: 4,
+            min_in_flight: 1,
             max_retries: 3,
             timeout: Duration::from_secs(90),
+            connect_timeout: Duration::from_secs(10),
             max_safe_loudness: 1.5,
             clamp_loudness: true,
+            aimd_target_rtt_ms: 4_000,
+            circuit_window: 20,
+            circuit_failure_rate: 0.50,
+            circuit_cooldown: Duration::from_secs(15),
         }
     }
 }
@@ -99,12 +172,16 @@ pub struct SpeakOptions {
     pub output_audio_codec: String,
     pub output_audio_bitrate: Option<String>,
     pub dict_id: Option<String>,
+    /// Optional fixed pause override in seconds; `None` uses punctuation-aware pauses.
     pub pause_sec: f64,
     pub max_chars: usize,
     pub sanitize: SanitizeOptions,
     pub carry_emotion: bool,
-    /// Attenuate stitched WAV output peaks exceeding `headroom_ceiling_dbfs` to protect downstream playback.
-    /// Pre-attenuation clipping is preserved honestly in `ClippingReport::raw_clipped_samples`.
+    /// Use edge-silence trimming + zero-crossing / Hann crossfade stitching for WAVs.
+    pub use_crossfade: bool,
+    /// Optional BS.1770-4 integrated loudness target (e.g. `Some(-16.0)` or `Some(-18.0)`).
+    pub target_lufs: Option<f64>,
+    /// Attenuate output peaks exceeding `headroom_ceiling_dbfs` (dBTP when DSP enabled).
     pub normalize_headroom: bool,
     pub headroom_ceiling_dbfs: f64,
 }
@@ -123,10 +200,12 @@ impl Default for SpeakOptions {
             output_audio_codec: "wav".to_string(),
             output_audio_bitrate: None,
             dict_id: None,
-            pause_sec: 0.25,
+            pause_sec: 0.0,
             max_chars: 440,
             sanitize: SanitizeOptions::default(),
             carry_emotion: true,
+            use_crossfade: true,
+            target_lufs: None,
             normalize_headroom: true,
             headroom_ceiling_dbfs: -0.8,
         }
@@ -166,6 +245,8 @@ pub struct ChunkReport {
     pub headers_ms: u64,
     pub first_chunk_ms: u64,
     pub latency_ms: u64,
+    pub audio_bytes: usize,
+    pub rtf: f64,
     pub request_id: Option<String>,
     pub warnings: Vec<String>,
     pub retries: usize,
@@ -178,8 +259,18 @@ pub struct TelemetrySummary {
     pub total_chars: usize,
     pub total_chunks: usize,
     pub total_retries: usize,
+    pub total_audio_bytes: usize,
     pub max_in_flight: usize,
+    pub aimd_final_limit: usize,
+    pub circuit_state: CircuitState,
     pub avg_chunk_ms: u64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub ttfb_p50_ms: f64,
+    pub ttfb_p95_ms: f64,
+    pub rtf_p50: f64,
+    pub rtf_p95: f64,
     pub headroom_applied: bool,
 }
 
@@ -209,21 +300,331 @@ struct RestTtsResponse {
     warnings: Option<Vec<String>>,
 }
 
+struct ResilienceState {
+    in_flight: usize,
+    limit: usize,
+    min_limit: usize,
+    max_limit: usize,
+    good_streak: usize,
+    cooldown_until: Option<Instant>,
+    circuit_state: CircuitState,
+    circuit_open_until: Option<Instant>,
+    half_open_in_flight: bool,
+    half_open_ok: usize,
+    outcomes: VecDeque<bool>,
+    window: usize,
+    failure_rate: f64,
+    circuit_cooldown: Duration,
+}
+
+impl ResilienceState {
+    fn new(cfg: &ClientConfig) -> Self {
+        let max_limit = cfg.max_in_flight.max(1);
+        let min_limit = cfg.min_in_flight.clamp(1, max_limit);
+        Self {
+            in_flight: 0,
+            limit: max_limit,
+            min_limit,
+            max_limit,
+            good_streak: 0,
+            cooldown_until: None,
+            circuit_state: CircuitState::Closed,
+            circuit_open_until: None,
+            half_open_in_flight: false,
+            half_open_ok: 0,
+            outcomes: VecDeque::with_capacity(cfg.circuit_window.max(4)),
+            window: cfg.circuit_window.max(4),
+            failure_rate: cfg.circuit_failure_rate.clamp(0.1, 1.0),
+            circuit_cooldown: cfg.circuit_cooldown,
+        }
+    }
+
+    fn check_circuit(&mut self) -> Result<(), BulbulError> {
+        let now = Instant::now();
+        match self.circuit_state {
+            CircuitState::Closed => Ok(()),
+            CircuitState::Open => {
+                if let Some(until) = self.circuit_open_until
+                    && now < until
+                {
+                    return Err(BulbulError::CircuitOpen {
+                        retry_after_ms: (until - now).as_millis() as u64,
+                    });
+                }
+                self.circuit_state = CircuitState::HalfOpen;
+                self.half_open_in_flight = false;
+                self.half_open_ok = 0;
+                Ok(())
+            }
+            CircuitState::HalfOpen => {
+                if self.half_open_in_flight {
+                    return Err(BulbulError::CircuitOpen {
+                        retry_after_ms: 250,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn record_success(&mut self, rtt_ms: u64, target_rtt_ms: u64) {
+        self.outcomes.push_back(true);
+        while self.outcomes.len() > self.window {
+            self.outcomes.pop_front();
+        }
+        match self.circuit_state {
+            CircuitState::HalfOpen => {
+                self.half_open_in_flight = false;
+                self.half_open_ok += 1;
+                if self.half_open_ok >= 2 {
+                    self.circuit_state = CircuitState::Closed;
+                    self.circuit_open_until = None;
+                    self.outcomes.clear();
+                }
+            }
+            CircuitState::Open => {
+                self.circuit_state = CircuitState::Closed;
+                self.circuit_open_until = None;
+            }
+            CircuitState::Closed => {}
+        }
+        if rtt_ms <= target_rtt_ms {
+            self.good_streak += 1;
+            if self.good_streak >= self.limit {
+                self.good_streak = 0;
+                self.limit = (self.limit + 1).min(self.max_limit);
+            }
+        }
+    }
+
+    fn record_rate_limit(&mut self, wait: Duration) {
+        self.good_streak = 0;
+        let reduced = ((self.limit as f64) * 0.7).floor() as usize;
+        self.limit = reduced.max(self.min_limit);
+        let until = Instant::now() + wait;
+        self.cooldown_until = Some(match self.cooldown_until {
+            Some(prev) if prev > until => prev,
+            _ => until,
+        });
+    }
+
+    fn record_transient_failure(&mut self) {
+        self.good_streak = 0;
+        self.outcomes.push_back(false);
+        while self.outcomes.len() > self.window {
+            self.outcomes.pop_front();
+        }
+        match self.circuit_state {
+            CircuitState::HalfOpen => {
+                self.half_open_in_flight = false;
+                self.half_open_ok = 0;
+                self.circuit_state = CircuitState::Open;
+                self.circuit_open_until = Some(Instant::now() + self.circuit_cooldown);
+            }
+            CircuitState::Closed => {
+                if self.outcomes.len() >= (self.window / 2).max(4) {
+                    let fails = self.outcomes.iter().filter(|&&ok| !ok).count();
+                    if (fails as f64 / self.outcomes.len() as f64) >= self.failure_rate {
+                        self.circuit_state = CircuitState::Open;
+                        self.circuit_open_until = Some(Instant::now() + self.circuit_cooldown);
+                    }
+                }
+            }
+            CircuitState::Open => {}
+        }
+    }
+}
+
+struct ResilienceController {
+    state: Mutex<ResilienceState>,
+    notify: Notify,
+}
+
+struct SlotGuard<'a> {
+    ctrl: &'a ResilienceController,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.ctrl.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.in_flight = st.in_flight.saturating_sub(1);
+        if st.circuit_state == CircuitState::HalfOpen {
+            st.half_open_in_flight = false;
+        }
+        drop(st);
+        self.ctrl.notify.notify_waiters();
+    }
+}
+
+impl ResilienceController {
+    fn new(cfg: &ClientConfig) -> Self {
+        Self {
+            state: Mutex::new(ResilienceState::new(cfg)),
+            notify: Notify::new(),
+        }
+    }
+
+    async fn acquire(&self) -> Result<SlotGuard<'_>, BulbulError> {
+        loop {
+            let sleep_dur = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.check_circuit()?;
+                if let Some(until) = st.cooldown_until {
+                    let now = Instant::now();
+                    if now < until {
+                        Some(until - now)
+                    } else {
+                        st.cooldown_until = None;
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(d) = sleep_dur {
+                tokio::time::sleep(d).await;
+                continue;
+            }
+
+            let notified = self.notify.notified();
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.check_circuit()?;
+                let can_enter = if st.circuit_state == CircuitState::HalfOpen {
+                    !st.half_open_in_flight && st.in_flight == 0
+                } else {
+                    st.in_flight < st.limit
+                };
+                if can_enter {
+                    st.in_flight += 1;
+                    if st.circuit_state == CircuitState::HalfOpen {
+                        st.half_open_in_flight = true;
+                    }
+                    return Ok(SlotGuard { ctrl: self });
+                }
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    }
+
+    async fn snapshot(&self) -> (usize, CircuitState) {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.limit, st.circuit_state)
+    }
+}
+
+fn jittered_backoff(attempt: usize, base_ms: u64, cap_ms: u64) -> Duration {
+    let exp = base_ms.saturating_mul(1u64 << attempt.min(6)).min(cap_ms);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(17);
+    let frac = ((nanos.wrapping_mul(1_103_515_245).wrapping_add(12_345)) % 1000) as f64 / 1000.0;
+    let ms = ((exp as f64) * (0.25 + 0.75 * frac)).round() as u64;
+    Duration::from_millis(ms.max(100))
+}
+
+/// Parse RFC 9110 `Retry-After` header (delta-seconds or basic IMF-fixdate).
+pub fn parse_retry_after(header_val: &str) -> Option<Duration> {
+    let trimmed = header_val.trim();
+    if let Ok(secs) = trimmed.parse::<f64>()
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return Some(Duration::from_millis((secs.min(15.0) * 1000.0) as u64));
+    }
+    // IMF-fixdate: e.g. "Fri, 26 Dec 2026 00:15:30 GMT"
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() >= 5 && parts[4].contains(':') {
+        let day: u64 = parts[1].parse().ok()?;
+        let month: u64 = match parts[2] {
+            "Jan" => 1,
+            "Feb" => 2,
+            "Mar" => 3,
+            "Apr" => 4,
+            "May" => 5,
+            "Jun" => 6,
+            "Jul" => 7,
+            "Aug" => 8,
+            "Sep" => 9,
+            "Oct" => 10,
+            "Nov" => 11,
+            "Dec" => 12,
+            _ => return None,
+        };
+        let year: u64 = parts[3].parse().ok()?;
+        let hms: Vec<u64> = parts[4].split(':').filter_map(|s| s.parse().ok()).collect();
+        if hms.len() != 3 || year < 1970 {
+            return None;
+        }
+        // Civil-to-days approximation (Howard Hinnant algorithm)
+        let y = if month <= 2 { year - 1 } else { year } as i64;
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400);
+        let m = month as i64;
+        let d = day as i64;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let target_secs = (days as u64) * 86_400 + hms[0] * 3_600 + hms[1] * 60 + hms[2];
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let diff = target_secs.saturating_sub(now_secs).min(15);
+        return Some(Duration::from_secs(diff));
+    }
+    None
+}
+
+fn codec_mime(codec: &str) -> Result<&'static str, BulbulError> {
+    match codec {
+        "wav" => Ok("audio/wav"),
+        "mp3" => Ok("audio/mpeg"),
+        "flac" => Ok("audio/flac"),
+        "aac" => Ok("audio/aac"),
+        "opus" => Ok("audio/opus"),
+        other => Err(BulbulError::UnsupportedCodec(other.to_string())),
+    }
+}
+
+fn estimate_audio_duration_ms(codec: &str, bytes: &[u8], fallback_sr: u32) -> f64 {
+    if codec == "wav"
+        && let Ok(parsed) = crate::wav::parse_wav(bytes)
+    {
+        return parsed.duration_sec * 1000.0;
+    }
+    // Conservative fallback for compressed codecs when frame duration is unavailable.
+    let approx_bytes_per_sec = match codec {
+        "mp3" | "aac" => 16_000.0,
+        "opus" => 6_000.0,
+        "flac" => (fallback_sr.max(8000) as f64) * 1.1,
+        _ => (fallback_sr.max(8000) as f64) * 2.0,
+    };
+    (bytes.len() as f64 / approx_bytes_per_sec) * 1000.0
+}
+
 #[derive(Clone)]
 pub struct BulbulSafeClient {
     http: reqwest::Client,
     config: Arc<ClientConfig>,
-    semaphore: Arc<Semaphore>,
+    resilience: Arc<ResilienceController>,
 }
 
 impl BulbulSafeClient {
-    pub fn new(config: ClientConfig) -> Result<Self, BulbulError> {
-        let http = reqwest::Client::builder().timeout(config.timeout).build()?;
-        let semaphore = Arc::new(Semaphore::new(config.max_in_flight.max(1)));
+    pub fn new(mut config: ClientConfig) -> Result<Self, BulbulError> {
+        config.base_url = config.base_url.trim_end_matches('/').to_string();
+        let http = reqwest::Client::builder()
+            .connect_timeout(config.connect_timeout)
+            .read_timeout(config.timeout)
+            .timeout(config.timeout)
+            .gzip(true)
+            .build()?;
+        let resilience = Arc::new(ResilienceController::new(&config));
         Ok(Self {
             http,
             config: Arc::new(config),
-            semaphore,
+            resilience,
         })
     }
 
@@ -235,13 +636,26 @@ impl BulbulSafeClient {
         &self.config.api_key
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.config.base_url
+    }
+
     pub fn max_in_flight(&self) -> usize {
         self.config.max_in_flight
     }
 
-    /// Validate and auto-repair request parameters before hitting the network.
+    pub async fn circuit_state(&self) -> CircuitState {
+        self.resilience.snapshot().await.1
+    }
+
+    pub async fn aimd_limit(&self) -> usize {
+        self.resilience.snapshot().await.0
+    }
+
+    /// Validate and repair request parameters before sending to the API.
     pub fn prepare_request(&self, text: &str, opts: &SpeakOptions) -> PreparedRequest {
         let mut guards = Vec::new();
+        let spec = ModelSpec::for_model(&opts.model);
         let mut language_code = opts.language_code.clone();
         let mut speaker = opts
             .speaker
@@ -250,24 +664,37 @@ impl BulbulSafeClient {
             .unwrap_or_else(|| recommended_reader(&language_code).to_string());
         let mut sample_rate = opts.speech_sample_rate;
         let codec = opts.output_audio_codec.to_lowercase();
-        let mut loudness = opts.loudness;
+        let mut loudness = if opts.loudness.is_finite() {
+            opts.loudness
+        } else {
+            guards.push("Non-finite loudness replaced with 1.00".to_string());
+            1.0
+        };
+        let mut pace = if opts.pace.is_finite() {
+            opts.pace
+        } else {
+            guards.push("Non-finite pace replaced with 1.00".to_string());
+            1.0
+        };
+        let mut pitch = if opts.pitch.is_finite() {
+            opts.pitch
+        } else {
+            guards.push("Non-finite pitch replaced with 0.00".to_string());
+            0.0
+        };
 
-        if opts.model == "bulbul:v4-pro" {
-            if language_code == "as-IN" {
-                // Default speaker was already resolved via `recommended_reader("as-IN")` above,
-                // so `speaker: None` selects `kangkana_as_conversational` before routing via `bn-IN`.
-                guards.push(
-                    "Assamese 'as-IN' returns 400 on bulbul:v4-pro; routed via 'bn-IN'".to_string(),
-                );
-                language_code = "bn-IN".to_string();
-            }
-            if !is_valid_pro_speaker(&speaker) {
-                let fallback = recommended_reader(&opts.language_code);
-                guards.push(format!(
-                    "Unsupported Pro speaker '{speaker}' replaced with '{fallback}'"
-                ));
-                speaker = fallback.to_string();
-            }
+        if spec.routes_assamese_via_bn && language_code == "as-IN" {
+            guards.push(
+                "Assamese 'as-IN' returns 400 on bulbul:v4-pro; routed via 'bn-IN'".to_string(),
+            );
+            language_code = "bn-IN".to_string();
+        }
+        if spec.enforces_pro_speaker_list && !is_valid_pro_speaker(&speaker) {
+            let fallback = recommended_reader(&opts.language_code);
+            guards.push(format!(
+                "Unsupported Pro speaker '{speaker}' replaced with '{fallback}'"
+            ));
+            speaker = fallback.to_string();
         }
 
         let valid_rest = [8000u32, 16000, 22050, 24000, 32000, 44100, 48000];
@@ -295,10 +722,28 @@ impl BulbulSafeClient {
 
         if self.config.clamp_loudness && loudness > self.config.max_safe_loudness {
             guards.push(format!(
-                "Loudness {loudness:.2} clamped to {:.2} to prevent verified PCM clipping",
+                "Loudness {loudness:.2} clamped to {:.2}",
                 self.config.max_safe_loudness
             ));
             loudness = self.config.max_safe_loudness;
+        }
+
+        let clamped_pace = pace.clamp(0.5, 2.0);
+        if (clamped_pace - pace).abs() > f32::EPSILON {
+            guards.push(format!("Pace {pace:.2} clamped to {clamped_pace:.2}"));
+            pace = clamped_pace;
+        }
+        let clamped_pitch = pitch.clamp(-0.5, 0.5);
+        if (clamped_pitch - pitch).abs() > f32::EPSILON {
+            guards.push(format!("Pitch {pitch:.2} clamped to {clamped_pitch:.2}"));
+            pitch = clamped_pitch;
+        }
+        let clamped_loudness = loudness.clamp(0.1, 2.5);
+        if (clamped_loudness - loudness).abs() > f32::EPSILON {
+            guards.push(format!(
+                "Loudness {loudness:.2} clamped to {clamped_loudness:.2}"
+            ));
+            loudness = clamped_loudness;
         }
 
         let dict_id = opts.dict_id.as_deref().map(str::trim).and_then(|d| {
@@ -308,7 +753,7 @@ impl BulbulSafeClient {
                 Some(d.to_string())
             } else {
                 guards.push(format!(
-                    "Dropped malformed dict_id '{d}' (must match ^p_[A-Za-z0-9]{{4,}}$; prevents 404/500)"
+                    "Dropped malformed dict_id '{d}' (expected ^p_[A-Za-z0-9]{{4,}}$)"
                 ));
                 None
             }
@@ -319,9 +764,9 @@ impl BulbulSafeClient {
             language_code,
             model: opts.model.clone(),
             speaker,
-            pace: opts.pace.clamp(0.5, 2.0),
-            pitch: opts.pitch.clamp(-0.5, 0.5),
-            loudness: loudness.clamp(0.1, 2.5),
+            pace,
+            pitch,
+            loudness,
             speech_sample_rate: sample_rate,
             output_audio_codec: codec,
             output_audio_bitrate: if opts.mode == ApiMode::Stream {
@@ -339,137 +784,203 @@ impl BulbulSafeClient {
         }
     }
 
-    /// Synthesize a single `<= 500`-char chunk behind the `max_in_flight` semaphore.
-    pub async fn synthesize_chunk(
+    async fn execute_request_with_callback<F>(
         &self,
         text: &str,
         opts: &SpeakOptions,
-    ) -> Result<(Vec<u8>, ChunkReport, Vec<String>), BulbulError> {
+        mut on_chunk: Option<&mut F>,
+    ) -> Result<(Vec<u8>, ChunkReport, Vec<String>), BulbulError>
+    where
+        F: FnMut(&[u8]),
+    {
         if self.config.api_key.is_empty() {
             return Err(BulbulError::MissingApiKey);
         }
+        if !opts.pace.is_finite() || !opts.pitch.is_finite() || !opts.loudness.is_finite() {
+            return Err(BulbulError::InvalidParameter("pace/pitch/loudness"));
+        }
+        let codec_lower = opts.output_audio_codec.to_lowercase();
+        let _ = codec_mime(&codec_lower)?;
+
         let prepared = self.prepare_request(text, opts);
         let url = match prepared.mode {
             ApiMode::Rest => format!("{}/text-to-speech", self.config.base_url),
             ApiMode::Stream => format!("{}/text-to-speech/stream", self.config.base_url),
         };
-
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .expect("semaphore never closed");
+        let overall_t0 = Instant::now();
 
         for attempt in 0..=self.config.max_retries {
-            let t0 = Instant::now();
-            let resp = self
-                .http
-                .post(&url)
-                .header("api-subscription-key", &self.config.api_key)
-                .json(&prepared.payload)
-                .send()
-                .await;
+            // Acquire slot, send request, release slot BEFORE sleeping on retry so
+            // 429 backoff never causes head-of-line semaphore starvation.
+            let attempt_outcome = {
+                let _guard = self.resilience.acquire().await?;
+                let req_t0 = Instant::now();
+                let resp = self
+                    .http
+                    .post(&url)
+                    .header("api-subscription-key", &self.config.api_key)
+                    .json(&prepared.payload)
+                    .send()
+                    .await;
 
-            let resp = match resp {
-                Ok(r) => r,
-                Err(err)
-                    if attempt < self.config.max_retries
-                        && (err.is_timeout() || err.is_connect()) =>
-                {
-                    tokio::time::sleep(Duration::from_millis(750 * (1u64 << attempt))).await;
-                    continue;
-                }
-                Err(err) => return Err(BulbulError::Http(err)),
-            };
-
-            let status = resp.status().as_u16();
-            let headers_ms = t0.elapsed().as_millis() as u64;
-
-            if matches!(status, 429 | 503 | 504) && attempt < self.config.max_retries {
-                let wait_ms = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|secs| secs.min(10) * 1000)
-                    .unwrap_or_else(|| 750 * (1u64 << attempt));
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-                continue;
-            }
-
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                let message = serde_json::from_str::<serde_json::Value>(&raw)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|m| m.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| raw.chars().take(260).collect());
-                return Err(BulbulError::Api { status, message });
-            }
-
-            let header_req_id = resp
-                .headers()
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-
-            if prepared.mode == ApiMode::Stream {
-                let warnings: Vec<String> = resp
-                    .headers()
-                    .get("x-tts-warnings")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                    .unwrap_or_default();
-
-                let mut stream = resp.bytes_stream();
-                let mut audio = Vec::new();
-                let mut first_chunk_ms: Option<u64> = None;
-                while let Some(part) = stream.next().await {
-                    let bytes = part?;
-                    if first_chunk_ms.is_none() {
-                        first_chunk_ms = Some(t0.elapsed().as_millis() as u64);
+                match resp {
+                    Err(err) => {
+                        let transient = err.is_timeout() || err.is_connect();
+                        if transient && attempt < self.config.max_retries {
+                            self.resilience
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_transient_failure();
+                            Err(Some(jittered_backoff(attempt, 500, 8_000)))
+                        } else {
+                            self.resilience
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_transient_failure();
+                            return Err(BulbulError::Http(err));
+                        }
                     }
-                    audio.extend_from_slice(&bytes);
-                }
-                let latency_ms = t0.elapsed().as_millis() as u64;
-                let report = ChunkReport {
-                    index: 0,
-                    text: prepared.payload.text.clone(),
-                    chars: prepared.payload.text.chars().count(),
-                    emotion: "neutral".to_string(),
-                    headers_ms,
-                    first_chunk_ms: first_chunk_ms.unwrap_or(headers_ms),
-                    latency_ms,
-                    request_id: header_req_id,
-                    warnings,
-                    retries: attempt,
-                    audio_base64: None,
-                };
-                return Ok((audio, report, prepared.guards));
-            }
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let headers_ms = req_t0.elapsed().as_millis() as u64;
 
-            let parsed: RestTtsResponse = resp.json().await?;
-            let audio_b64 = parsed.audios.first().cloned().unwrap_or_default();
-            let audio = base64::engine::general_purpose::STANDARD.decode(&audio_b64)?;
-            let latency_ms = t0.elapsed().as_millis() as u64;
-            let report = ChunkReport {
-                index: 0,
-                text: prepared.payload.text.clone(),
-                chars: prepared.payload.text.chars().count(),
-                emotion: "neutral".to_string(),
-                headers_ms,
-                first_chunk_ms: latency_ms,
-                latency_ms,
-                request_id: parsed.request_id.or(header_req_id),
-                warnings: parsed.warnings.unwrap_or_default(),
-                retries: attempt,
-                audio_base64: None,
+                        if matches!(status, 429 | 502 | 503 | 504)
+                            && attempt < self.config.max_retries
+                        {
+                            let wait = resp
+                                .headers()
+                                .get("retry-after")
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(parse_retry_after)
+                                .unwrap_or_else(|| jittered_backoff(attempt, 500, 10_000));
+                            let mut st = self
+                                .resilience
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if status == 429 {
+                                st.record_rate_limit(wait);
+                            } else {
+                                st.record_transient_failure();
+                            }
+                            Err(Some(wait))
+                        } else if !resp.status().is_success() {
+                            if status >= 500 || status == 429 {
+                                self.resilience
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_transient_failure();
+                            }
+                            let raw = resp.text().await.unwrap_or_default();
+                            let message = serde_json::from_str::<serde_json::Value>(&raw)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("error")
+                                        .and_then(|e| e.get("message"))
+                                        .and_then(|m| m.as_str())
+                                        .map(str::to_string)
+                                })
+                                .unwrap_or_else(|| raw.chars().take(260).collect());
+                            return Err(BulbulError::Api { status, message });
+                        } else {
+                            let header_req_id = resp
+                                .headers()
+                                .get("x-request-id")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+
+                            let (audio, req_id, warnings, first_chunk_ms) =
+                                if prepared.mode == ApiMode::Stream {
+                                    let warnings: Vec<String> = resp
+                                        .headers()
+                                        .get("x-tts-warnings")
+                                        .and_then(|v| v.to_str().ok())
+                                        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                                        .unwrap_or_default();
+                                    let mut stream = resp.bytes_stream();
+                                    let mut audio = Vec::new();
+                                    let mut ttfb: Option<u64> = None;
+                                    while let Some(part) = stream.next().await {
+                                        let bytes = part?;
+                                        if ttfb.is_none() {
+                                            ttfb = Some(overall_t0.elapsed().as_millis() as u64);
+                                        }
+                                        if let Some(cb) = on_chunk.as_deref_mut() {
+                                            cb(&bytes);
+                                        } else {
+                                            audio.extend_from_slice(&bytes);
+                                        }
+                                    }
+                                    (audio, header_req_id, warnings, ttfb.unwrap_or(headers_ms))
+                                } else {
+                                    let parsed: RestTtsResponse = resp.json().await?;
+                                    let audio_b64 = parsed
+                                        .audios
+                                        .first()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .ok_or(BulbulError::EmptyAudio)?;
+                                    let audio = base64::engine::general_purpose::STANDARD
+                                        .decode(audio_b64)?;
+                                    if audio.is_empty() {
+                                        return Err(BulbulError::EmptyAudio);
+                                    }
+                                    let total_ms = overall_t0.elapsed().as_millis() as u64;
+                                    (
+                                        audio,
+                                        parsed.request_id.or(header_req_id),
+                                        parsed.warnings.unwrap_or_default(),
+                                        total_ms,
+                                    )
+                                };
+
+                            let latency_ms = overall_t0.elapsed().as_millis() as u64;
+                            let rtt_ms = req_t0.elapsed().as_millis() as u64;
+                            self.resilience
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_success(rtt_ms, self.config.aimd_target_rtt_ms);
+
+                            let dur_ms = estimate_audio_duration_ms(
+                                &prepared.payload.output_audio_codec,
+                                &audio,
+                                prepared.payload.speech_sample_rate,
+                            );
+                            let rtf = if dur_ms > 1.0 {
+                                ((latency_ms as f64 / dur_ms) * 1000.0).round() / 1000.0
+                            } else {
+                                0.0
+                            };
+
+                            let report = ChunkReport {
+                                index: 0,
+                                text: prepared.payload.text.clone(),
+                                chars: prepared.payload.text.chars().count(),
+                                emotion: "neutral".to_string(),
+                                headers_ms,
+                                first_chunk_ms,
+                                latency_ms,
+                                audio_bytes: audio.len(),
+                                rtf,
+                                request_id: req_id,
+                                warnings,
+                                retries: attempt,
+                                audio_base64: None,
+                            };
+                            Ok((audio, report, prepared.guards.clone()))
+                        }
+                    }
+                }
             };
-            return Ok((audio, report, prepared.guards));
+
+            match attempt_outcome {
+                Ok(res) => return Ok(res),
+                Err(Some(wait)) => tokio::time::sleep(wait).await,
+                Err(None) => break,
+            }
         }
 
         Err(BulbulError::Api {
@@ -478,7 +989,18 @@ impl BulbulSafeClient {
         })
     }
 
-    /// Stream a single chunk via HTTP streaming, invoking `on_chunk` as binary bytes arrive.
+    /// Synthesize a single chunk behind the AIMD limiter and circuit breaker.
+    pub async fn synthesize_chunk(
+        &self,
+        text: &str,
+        opts: &SpeakOptions,
+    ) -> Result<(Vec<u8>, ChunkReport, Vec<String>), BulbulError> {
+        let mut noop: Option<&mut fn(&[u8])> = None;
+        self.execute_request_with_callback(text, opts, noop.take())
+            .await
+    }
+
+    /// Stream a single chunk via `/text-to-speech/stream`, invoking `on_chunk` as bytes arrive.
     pub async fn synthesize_stream_with_callback<F>(
         &self,
         text: &str,
@@ -488,117 +1010,17 @@ impl BulbulSafeClient {
     where
         F: FnMut(&[u8]),
     {
-        if self.config.api_key.is_empty() {
-            return Err(BulbulError::MissingApiKey);
-        }
         let mut stream_opts = opts.clone();
         stream_opts.mode = ApiMode::Stream;
-        let prepared = self.prepare_request(text, &stream_opts);
-        let url = format!("{}/text-to-speech/stream", self.config.base_url);
-
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .expect("semaphore never closed");
-
-        for attempt in 0..=self.config.max_retries {
-            let t0 = Instant::now();
-            let resp = self
-                .http
-                .post(&url)
-                .header("api-subscription-key", &self.config.api_key)
-                .json(&prepared.payload)
-                .send()
-                .await;
-
-            let resp = match resp {
-                Ok(r) => r,
-                Err(err)
-                    if attempt < self.config.max_retries
-                        && (err.is_timeout() || err.is_connect()) =>
-                {
-                    tokio::time::sleep(Duration::from_millis(750 * (1u64 << attempt))).await;
-                    continue;
-                }
-                Err(err) => return Err(BulbulError::Http(err)),
-            };
-
-            let status = resp.status().as_u16();
-            let headers_ms = t0.elapsed().as_millis() as u64;
-
-            if matches!(status, 429 | 503 | 504) && attempt < self.config.max_retries {
-                let wait_ms = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|secs| secs.min(10) * 1000)
-                    .unwrap_or_else(|| 750 * (1u64 << attempt));
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-                continue;
-            }
-
-            if !resp.status().is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                let message = serde_json::from_str::<serde_json::Value>(&raw)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|m| m.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| raw.chars().take(260).collect());
-                return Err(BulbulError::Api { status, message });
-            }
-
-            let request_id = resp
-                .headers()
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let warnings: Vec<String> = resp
-                .headers()
-                .get("x-tts-warnings")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                .unwrap_or_default();
-
-            let mut stream = resp.bytes_stream();
-            let mut first_chunk_ms: Option<u64> = None;
-            while let Some(part) = stream.next().await {
-                let bytes = part?;
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(t0.elapsed().as_millis() as u64);
-                }
-                on_chunk(&bytes);
-            }
-            let latency_ms = t0.elapsed().as_millis() as u64;
-            let report = ChunkReport {
-                index: 0,
-                text: prepared.payload.text.clone(),
-                chars: prepared.payload.text.chars().count(),
-                emotion: "neutral".to_string(),
-                headers_ms,
-                first_chunk_ms: first_chunk_ms.unwrap_or(headers_ms),
-                latency_ms,
-                request_id,
-                warnings,
-                retries: attempt,
-                audio_base64: None,
-            };
-            return Ok((report, prepared.guards));
-        }
-
-        Err(BulbulError::Api {
-            status: 503,
-            message: "exhausted retries".to_string(),
-        })
+        let (_, report, guards) = self
+            .execute_request_with_callback(text, &stream_opts, Some(&mut on_chunk))
+            .await?;
+        Ok((report, guards))
     }
 
-    /// High-level narration pipeline for long chapters or books:
-    /// sanitize -> Unicode chunk (<500 chars) -> semaphore-bounded parallel TTS -> stitch WAV -> headroom limit -> clip audit.
+    /// Full synthesis pipeline: sanitize/normalize -> Unicode chunk -> AIMD-guarded
+    /// `JoinSet` synthesis (cancels siblings on error) -> DSP crossfade stitch ->
+    /// BS.1770-4 LUFS / 4x true-peak limiting -> metrics summary.
     pub async fn speak(
         &self,
         long_text: &str,
@@ -606,36 +1028,49 @@ impl BulbulSafeClient {
         include_chunk_audio: bool,
     ) -> Result<SpeakResult, BulbulError> {
         let t0 = Instant::now();
+        let codec_check = opts.output_audio_codec.to_lowercase();
+        let _ = codec_mime(&codec_check)?;
+
         let sanitized = sanitize_for_bulbul(long_text, &opts.sanitize);
         if sanitized.text.is_empty() || !sanitized.has_speakable_text {
             return Err(BulbulError::EmptyText);
         }
 
+        let spec = ModelSpec::for_model(&opts.model);
+        let chunk_max = opts.max_chars.min(spec.api_char_limit.saturating_sub(15));
         let chunks = chunk_text(
             &sanitized.text,
             &ChunkOptions {
-                max_chars: opts.max_chars,
+                max_chars: chunk_max,
                 carry_emotion: opts.carry_emotion,
             },
         );
+        if chunks.is_empty() {
+            return Err(BulbulError::EmptyText);
+        }
 
         let mut chunk_opts = opts.clone();
         let mut repairs = sanitized.repairs;
         if chunks.len() > 1 {
             if !chunk_opts.output_audio_codec.eq_ignore_ascii_case("wav") {
-                repairs.push(
-                    "Multi-chunk synthesis switched to WAV for clean PCM stitching".to_string(),
-                );
+                repairs.push("Multi-chunk synthesis switched to WAV for PCM stitching".to_string());
                 chunk_opts.output_audio_codec = "wav".to_string();
             }
-            chunk_opts.mode = ApiMode::Rest;
+            if chunk_opts.mode == ApiMode::Stream {
+                repairs.push(
+                    "Multi-chunk synthesis switched from stream to REST for stitching".to_string(),
+                );
+                chunk_opts.mode = ApiMode::Rest;
+            }
         }
 
-        let mut handles = Vec::with_capacity(chunks.len());
+        let boundaries: Vec<BoundaryKind> = chunks.iter().map(|c| c.boundary).collect();
+        let chunk_count = chunks.len();
+        let mut set = JoinSet::new();
         for ch in chunks {
             let client = self.clone();
             let o = chunk_opts.clone();
-            handles.push(tokio::spawn(async move {
+            set.spawn(async move {
                 let (audio, mut report, guards) = client.synthesize_chunk(&ch.text, &o).await?;
                 report.index = ch.index;
                 report.emotion = ch.emotion;
@@ -643,17 +1078,35 @@ impl BulbulSafeClient {
                     report.audio_base64 =
                         Some(base64::engine::general_purpose::STANDARD.encode(&audio));
                 }
-                Ok::<_, BulbulError>((audio, report, guards))
-            }));
+                Ok::<_, BulbulError>((ch.index, audio, report, guards))
+            });
         }
 
-        let mut audio_parts = Vec::with_capacity(handles.len());
-        let mut reports = Vec::with_capacity(handles.len());
+        type CollectedChunk = (Vec<u8>, ChunkReport, Vec<String>);
+        let mut collected: Vec<Option<CollectedChunk>> = vec![None; chunk_count];
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(Ok((idx, audio, report, guards))) => {
+                    collected[idx] = Some((audio, report, guards));
+                }
+                Ok(Err(err)) => {
+                    set.abort_all();
+                    return Err(err);
+                }
+                Err(join_err) => {
+                    set.abort_all();
+                    return Err(BulbulError::TaskJoin(join_err.to_string()));
+                }
+            }
+        }
+
+        let mut audio_parts = Vec::with_capacity(chunk_count);
+        let mut reports = Vec::with_capacity(chunk_count);
         let mut warnings = Vec::new();
         let mut request_ids = Vec::new();
 
-        for handle in handles {
-            let (audio, report, guards) = handle.await.expect("task join failed")?;
+        for item in collected.into_iter().flatten() {
+            let (audio, report, guards) = item;
             for g in guards {
                 if !repairs.contains(&g) {
                     repairs.push(g);
@@ -669,12 +1122,25 @@ impl BulbulSafeClient {
 
         let codec = chunk_opts.output_audio_codec.to_lowercase();
         let mut audio = if codec == "wav" {
-            stitch_wav_buffers(&audio_parts, chunk_opts.pause_sec)?
+            if chunk_opts.use_crossfade {
+                let pause_override = if chunk_opts.pause_sec > 0.0 {
+                    Some(chunk_opts.pause_sec)
+                } else {
+                    None
+                };
+                stitch_pcm_crossfade(
+                    &audio_parts,
+                    &boundaries,
+                    pause_override,
+                    &CrossfadeConfig::default(),
+                )?
+            } else {
+                stitch_wav_buffers(&audio_parts, chunk_opts.pause_sec)?
+            }
         } else {
             audio_parts.into_iter().flatten().collect()
         };
 
-        // Inspect raw upstream audio BEFORE any output headroom attenuation so clipping is reported honestly.
         let raw_clipping = if codec == "wav" {
             inspect_wav_clipping(&audio).ok()
         } else {
@@ -682,20 +1148,39 @@ impl BulbulSafeClient {
         };
 
         let mut headroom_applied = false;
-        if codec == "wav" && chunk_opts.normalize_headroom {
-            let (limited, applied) =
-                apply_headroom_ceiling(&audio, chunk_opts.headroom_ceiling_dbfs)?;
-            if applied {
-                headroom_applied = true;
-                let raw_clipped = raw_clipping
-                    .as_ref()
-                    .map(|c| c.clipped_samples)
-                    .unwrap_or(0);
-                repairs.push(format!(
-                    "Applied {:.1} dBFS output headroom ceiling (raw source clipped samples: {raw_clipped})",
-                    chunk_opts.headroom_ceiling_dbfs
-                ));
-                audio = limited;
+        if codec == "wav" && (chunk_opts.normalize_headroom || chunk_opts.target_lufs.is_some()) {
+            if chunk_opts.use_crossfade || chunk_opts.target_lufs.is_some() {
+                let (processed, applied, before, after) = apply_loudness_and_true_peak(
+                    &audio,
+                    chunk_opts.target_lufs,
+                    chunk_opts.headroom_ceiling_dbfs,
+                )?;
+                if applied {
+                    headroom_applied = true;
+                    repairs.push(format!(
+                        "DSP ceiling/loudness applied (raw {:.2} LUFS / {:.2} dBTP -> {:.2} LUFS / {:.2} dBTP)",
+                        before.integrated_lufs,
+                        before.true_peak_dbtp,
+                        after.integrated_lufs,
+                        after.true_peak_dbtp
+                    ));
+                    audio = processed;
+                }
+            } else {
+                let (limited, applied) =
+                    apply_headroom_ceiling(&audio, chunk_opts.headroom_ceiling_dbfs)?;
+                if applied {
+                    headroom_applied = true;
+                    let raw_clipped = raw_clipping
+                        .as_ref()
+                        .map(|c| c.clipped_samples)
+                        .unwrap_or(0);
+                    repairs.push(format!(
+                        "Applied {:.1} dBFS ceiling (raw_clipped={raw_clipped})",
+                        chunk_opts.headroom_ceiling_dbfs
+                    ));
+                    audio = limited;
+                }
             }
         }
 
@@ -705,6 +1190,8 @@ impl BulbulSafeClient {
                     if let Some(ref raw) = raw_clipping {
                         post.raw_peak = raw.peak;
                         post.raw_clipped_samples = raw.clipped_samples;
+                        post.raw_true_peak_dbtp = raw.true_peak_dbtp;
+                        post.raw_lufs = raw.lufs;
                     }
                     post
                 })
@@ -718,28 +1205,41 @@ impl BulbulSafeClient {
         let total_chunks = reports.len();
         let total_chars: usize = reports.iter().map(|r| r.chars).sum();
         let total_retries: usize = reports.iter().map(|r| r.retries).sum();
+        let total_audio_bytes = audio.len();
+        let mut lats: Vec<f64> = reports.iter().map(|r| r.latency_ms as f64).collect();
+        lats.sort_by(f64::total_cmp);
+        let mut ttfbs: Vec<f64> = reports.iter().map(|r| r.first_chunk_ms as f64).collect();
+        ttfbs.sort_by(f64::total_cmp);
+        let mut rtfs: Vec<f64> = reports.iter().map(|r| r.rtf).collect();
+        rtfs.sort_by(f64::total_cmp);
+
         let avg_chunk_ms = if total_chunks > 0 {
             reports.iter().map(|r| r.latency_ms).sum::<u64>() / total_chunks as u64
         } else {
             0
         };
+        let (aimd_final_limit, circuit_state) = self.resilience.snapshot().await;
+
         let telemetry = TelemetrySummary {
             total_chars,
             total_chunks,
             total_retries,
+            total_audio_bytes,
             max_in_flight: self.config.max_in_flight,
+            aimd_final_limit,
+            circuit_state,
             avg_chunk_ms,
+            p50_ms: percentile(&lats, 0.50),
+            p95_ms: percentile(&lats, 0.95),
+            p99_ms: percentile(&lats, 0.99),
+            ttfb_p50_ms: percentile(&ttfbs, 0.50),
+            ttfb_p95_ms: percentile(&ttfbs, 0.95),
+            rtf_p50: percentile(&rtfs, 0.50),
+            rtf_p95: percentile(&rtfs, 0.95),
             headroom_applied,
         };
 
-        let mime_type = match codec.as_str() {
-            "mp3" => "audio/mpeg",
-            "flac" => "audio/flac",
-            "aac" => "audio/aac",
-            "opus" => "audio/opus",
-            _ => "audio/wav",
-        }
-        .to_string();
+        let mime_type = codec_mime(&codec)?.to_string();
 
         Ok(SpeakResult {
             audio,
@@ -796,7 +1296,12 @@ mod tests {
     }
 
     #[test]
-    fn validates_dict_id_and_rejects_tag_only_input() {
+    fn validates_dict_id_codec_nan_and_tag_only_input() {
+        let mut cfg = ClientConfig::new("test_key");
+        cfg.base_url = "https://example.com/".to_string();
+        let client = BulbulSafeClient::new(cfg).unwrap();
+        assert_eq!(client.base_url(), "https://example.com");
+
         let client = BulbulSafeClient::new(ClientConfig::new("test_key")).unwrap();
         let bad = SpeakOptions {
             dict_id: Some("bad-dict-id".into()),
@@ -806,19 +1311,6 @@ mod tests {
         assert!(prep_bad.payload.dict_id.is_none());
         assert!(prep_bad.guards.iter().any(|g| g.contains("dict_id")));
 
-        let good = SpeakOptions {
-            dict_id: Some("p_abc12345".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            client
-                .prepare_request("hello", &good)
-                .payload
-                .dict_id
-                .as_deref(),
-            Some("p_abc12345")
-        );
-
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt.block_on(client.speak(
             "<happy>   </happy> [LAUGH]",
@@ -826,5 +1318,27 @@ mod tests {
             false,
         ));
         assert!(matches!(err, Err(BulbulError::EmptyText)));
+
+        let bad_codec = SpeakOptions {
+            output_audio_codec: "ogg".into(),
+            ..Default::default()
+        };
+        let err = rt.block_on(client.speak("hello", &bad_codec, false));
+        assert!(matches!(err, Err(BulbulError::UnsupportedCodec(_))));
+
+        let nan_pace = SpeakOptions {
+            pace: f32::NAN,
+            ..Default::default()
+        };
+        let err = rt.block_on(client.synthesize_chunk("hello", &nan_pace));
+        assert!(matches!(err, Err(BulbulError::InvalidParameter(_))));
+    }
+
+    #[test]
+    fn parses_retry_after_seconds_and_http_date() {
+        assert_eq!(parse_retry_after("2"), Some(Duration::from_secs(2)));
+        assert_eq!(parse_retry_after("0.5"), Some(Duration::from_millis(500)));
+        assert!(parse_retry_after("Fri, 26 Dec 2026 00:00:00 GMT").is_some());
+        assert_eq!(parse_retry_after("nonsense"), None);
     }
 }

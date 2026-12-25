@@ -1,5 +1,5 @@
-//! Authoritative 224-speaker catalog for Sarvam AI `bulbul:v4-pro`,
-//! extracted directly from live API validation (Dec 2026).
+//! Embedded 224-speaker catalog for Sarvam AI `bulbul:v4-pro`,
+//! extracted from live API validation output (2026-12-25).
 
 use serde::Serialize;
 
@@ -19,6 +19,8 @@ pub struct VoiceInfo {
     pub name: String,
     pub lang_tag: String,
     pub style: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed_via: Option<&'static str>,
 }
 
 pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
@@ -349,15 +351,22 @@ pub const PRO_SPEAKERS: &[&str] = &[
 
 pub fn parse_speaker(id: &str) -> VoiceInfo {
     let parts: Vec<&str> = id.split('_').collect();
+    let lang_tag = parts.get(1).copied().unwrap_or("unknown");
+    let routed_via = if lang_tag == "as" {
+        Some("bn-IN")
+    } else {
+        None
+    };
     VoiceInfo {
         id: id.to_string(),
         name: parts.first().copied().unwrap_or(id).to_string(),
-        lang_tag: parts.get(1).copied().unwrap_or("unknown").to_string(),
+        lang_tag: lang_tag.to_string(),
         style: if parts.len() > 2 {
             parts[2..].join("_")
         } else {
             "general".to_string()
         },
+        routed_via,
     }
 }
 
@@ -365,12 +374,31 @@ pub fn is_valid_pro_speaker(speaker: &str) -> bool {
     PRO_SPEAKERS.contains(&speaker)
 }
 
+fn normalize_lang_filter(raw: &str) -> String {
+    let s = raw.trim().to_lowercase().replace('_', "-");
+    let stripped = s.split('-').next().unwrap_or(s.as_str());
+    match stripped {
+        "english" => "en".to_string(),
+        "hindi" => "hi".to_string(),
+        "hinglish" => "enhi".to_string(),
+        "marathi" => "mr".to_string(),
+        "tamil" => "ta".to_string(),
+        "telugu" => "te".to_string(),
+        "kannada" => "kn".to_string(),
+        "bengali" | "bangla" => "bn".to_string(),
+        "gujarati" => "gu".to_string(),
+        "punjabi" => "pa".to_string(),
+        "assamese" => "as".to_string(),
+        other => other.to_string(),
+    }
+}
+
 pub fn list_voices(
     language: Option<&str>,
     domain: Option<&str>,
     query: Option<&str>,
 ) -> Vec<VoiceInfo> {
-    let lang_norm = language.map(|l| l.to_lowercase().replace("-in", ""));
+    let lang_norm = language.map(normalize_lang_filter);
     let dom_norm = domain.map(|d| d.to_lowercase());
     let q_norm = query.map(|q| q.to_lowercase());
 
@@ -403,7 +431,8 @@ pub fn list_voices(
         .collect()
 }
 
-/// Returns a calm, fatigue-free reader voice matched to each supported language.
+/// Default narration/edtech speaker per language (Hindi fallback `roopa_hi_narration`
+/// for `ml-IN` and `od-IN`, which have no native Pro voices yet).
 pub fn recommended_reader(language_code: &str) -> &'static str {
     match language_code {
         "en-IN" => "shubh_en_audiobook",
