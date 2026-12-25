@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DrishtiBook — Accessible Regional Textbook Reader (bulbul-safe)</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a href="#mainContent" class="skip-link">Skip to main reader</a>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DB</span>
+        <div>
+          <h1>DrishtiBook <span class="badge">powered by bulbul-safe (Rust)</span></h1>
+          <p class="subtitle">Accessible regional textbook &amp; book reader · 11 Indian languages · 224 Pro voices</p>
+        </div>
+      </div>
+      <div class="topbar-actions" role="toolbar" aria-label="Accessibility and key controls">
+        <button id="fontDownBtn" class="btn btn-secondary" type="button" aria-label="Decrease text size">A-</button>
+        <button id="fontUpBtn" class="btn btn-secondary" type="button" aria-label="Increase text size">A+</button>
+        <button id="contrastBtn" class="btn btn-secondary" type="button" aria-pressed="false">High Contrast (H)</button>
+        <span id="keyStatus" class="key-pill missing">Checking key...</span>
+        <button id="openKeyModal" class="btn btn-secondary" type="button">API Key</button>
+      </div>
+    </header>
+
+    <div class="shortcut-bar" aria-label="Keyboard shortcuts">
+      <span><kbd>Space</kbd> Play / Pause</span>
+      <span><kbd>J</kbd> / <kbd>L</kbd> Prev / Next Section</span>
+      <span><kbd>M</kbd> Voice Doubt</span>
+      <span><kbd>H</kbd> High Contrast</span>
+    </div>
+
+    <div id="ariaLive" class="sr-only" role="status" aria-live="polite"></div>
+
+    <main id="mainContent" class="layout">
+      <!-- Left: Chapter Input & Voice Controls -->
+      <section class="panel" aria-labelledby="inputHeading">
+        <div class="panel-head">
+          <h2 id="inputHeading">1. Textbook / Book Chapter</h2>
+          <label class="file-btn">
+            Load .txt / .md
+            <input id="fileUpload" type="file" accept=".txt,.md,text/plain,text/markdown" hidden />
+          </label>
+        </div>
+
+        <div class="sample-row" aria-label="Sample study chapters">
+          <span class="group-label">Load a sample chapter:</span>
+          <div class="chip-row" id="sampleChips"></div>
+        </div>
+
+        <label class="field-label" for="chapterInput" style="margin-top:12px;">
+          Chapter text (HTML, Markdown, formulas like x² ≥ 4, and &gt;500-char chapters are handled automatically by <code>bulbul-safe</code>)
+        </label>
+        <textarea id="chapterInput" rows="9"></textarea>
+
+        <div class="controls-grid">
+          <div class="field">
+            <label for="sourceLang">Source Language</label>
+            <select id="sourceLang"></select>
+          </div>
+          <div class="field">
+            <label for="targetLang">Listen In (Target Language)</label>
+            <select id="targetLang"></select>
+          </div>
+
+          <div class="field span-2">
+            <div class="row-between">
+              <label for="voiceSelect" style="margin:0;">Reader Voice (<span id="voiceCount">224</span> verified Pro voices)</label>
+              <input id="voiceSearch" type="search" class="mini-search" placeholder="Filter 224 voices (e.g. edtech, gu, audiobook)..." aria-label="Filter voices" />
+            </div>
+            <select id="voiceSelect" style="margin-top:6px;"></select>
+          </div>
+
+          <div class="field">
+            <label for="paceRange">Reading Speed <span id="paceVal">1.00×</span></label>
+            <input id="paceRange" type="range" min="0.7" max="1.5" step="0.05" value="1.0" />
+          </div>
+          <div class="field">
+            <label for="loudnessRange">Loudness <span id="loudnessVal">1.0</span> <small class="muted">(clamped ≤ 1.5)</small></label>
+            <input id="loudnessRange" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
+          </div>
+        </div>
+
+        <div class="checks-row">
+          <label class="check-label">
+            <input id="translateCheck" type="checkbox" checked />
+            Auto-translate via <code>sarvam-translate:v1</code> when target differs
+          </label>
+          <label class="check-label">
+            <input id="stemCheck" type="checkbox" checked />
+            Normalize STEM math symbols (x², ≥, °C, √) for speech
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button id="narrateBtn" class="btn btn-primary" type="button">Convert to Accessible Audio</button>
+          <button id="studyAidBtn" class="btn btn-secondary" type="button">Summary &amp; Flashcards</button>
+          <span id="narrateStatus" class="status-msg"></span>
+        </div>
+      </section>
+
+      <!-- Right: Accessible Audio Player, Voice Doubt & bulbul-safe Guard Log -->
+      <section class="panel" aria-labelledby="playerHeading">
+        <div class="panel-head">
+          <h2 id="playerHeading">2. Accessible Reader &amp; Study Companion</h2>
+          <a id="downloadMaster" class="btn btn-secondary" style="display:none;" download="drishtibook-chapter.wav">Download Offline WAV</a>
+        </div>
+
+        <div id="playerArea" class="empty-box">
+          Convert a chapter to play full stitched offline WAV audio, navigate section-by-section with <kbd>J</kbd>/<kbd>L</kbd>, and inspect live <code>bulbul-safe</code> protection telemetry.
+        </div>
+
+        <!-- Voice Doubt Section -->
+        <div class="subpanel" aria-labelledby="doubtHeading">
+          <div class="row-between">
+            <h3 id="doubtHeading">3. Ask a Doubt (Voice or Text)</h3>
+            <span class="pill">saaras:v3 + sarvam-105b + bulbul:v4-pro</span>
+          </div>
+          <p class="muted" style="margin:4px 0 10px;">
+            Ask anything about this chapter in Hindi, English, or your regional language — get a spoken answer grounded strictly in the chapter.
+          </p>
+          <div class="doubt-bar">
+            <button id="micBtn" class="btn btn-secondary" type="button" aria-pressed="false">🎙️ Speak Doubt (M)</button>
+            <input id="doubtInput" type="text" placeholder="Or type your doubt here..." aria-label="Type your chapter doubt" />
+            <button id="askDoubtBtn" class="btn btn-primary" type="button">Ask</button>
+          </div>
+          <div id="doubtStatus" class="status-msg" style="margin-top:6px;"></div>
+          <div id="doubtOut"></div>
+        </div>
+
+        <!-- Summary & Flashcards -->
+        <div id="studyAidOut"></div>
+
+        <!-- Live bulbul-safe Protection Log -->
+        <div id="guardLogArea"></div>
+      </section>
+    </main>
+
+    <!-- API Key Modal -->
+    <div id="keyModal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="keyModalTitle">
+      <div class="modal">
+        <h3 id="keyModalTitle">Sarvam API Key</h3>
+        <p class="muted">
+          Stored in browser <code>sessionStorage</code> only, or configure <code>SARVAM_API_KEY</code> in <code>.env</code>.
+        </p>
+        <input id="apiKeyInput" type="password" placeholder="sk_..." autocomplete="off" />
+        <div class="modal-actions">
+          <button id="clearKeyBtn" class="btn btn-ghost" type="button">Remove</button>
+          <button id="cancelKeyBtn" class="btn btn-secondary" type="button">Cancel</button>
+          <button id="saveKeyBtn" class="btn btn-primary" type="button">Save Key</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
