@@ -39,6 +39,10 @@ let activeChunks = [];
 let activeChunkIndex = -1;
 let masterAudioEl = null;
 let chunkAudioEl = null;
+let lastPlayedTarget = "master";
+let currentMasterUrl = null;
+let currentPreviewUrl = null;
+let currentDoubtUrl = null;
 let mediaRecorder = null;
 let micChunks = [];
 let lastNarration = null;
@@ -192,6 +196,20 @@ function getHeaders() {
   return h;
 }
 
+function revokeUrl(url) {
+  if (url && typeof url === "string" && url.startsWith("blob:")) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function revokeChunkUrls() {
+  activeChunks.forEach((c) => revokeUrl(c && c.url));
+}
+
 function b64ToBlobUrl(b64, mime) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -294,9 +312,10 @@ async function previewVoice() {
       el("narrateStatus").textContent = `Preview failed: ${data.error}`;
       return;
     }
-    const url = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    revokeUrl(currentPreviewUrl);
+    currentPreviewUrl = b64ToBlobUrl(data.audio_base64, data.mime_type);
     const p = el("previewAudio");
-    p.src = url;
+    p.src = currentPreviewUrl;
     p.play().catch(() => {});
     el("narrateStatus").textContent = `Previewed ${speaker} (${data.total_ms} ms)`;
     announce(`Previewing voice ${speaker}`);
@@ -317,6 +336,7 @@ function playChunkAt(index) {
 
   if (masterAudioEl && !masterAudioEl.paused) masterAudioEl.pause();
   if (chunkAudioEl && ch.url) {
+    lastPlayedTarget = "chunk";
     chunkAudioEl.src = ch.url;
     chunkAudioEl.play().catch(() => {});
   }
@@ -473,15 +493,19 @@ async function narrateChapter() {
     lastNarration = data;
     const exportsBar = el("readExports");
     if (exportsBar) exportsBar.style.display = "flex";
+    revokeUrl(currentMasterUrl);
+    revokeChunkUrls();
     const dl = el("downloadMaster");
-    dl.href = b64ToBlobUrl(data.audio_base64, data.mime_type);
-    const masterUrl = dl.href;
+    currentMasterUrl = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    dl.href = currentMasterUrl;
+    const masterUrl = currentMasterUrl;
 
     activeChunks = (data.chunks || []).map((c) => ({
       ...c,
       url: c.audio_base64 ? b64ToBlobUrl(c.audio_base64, "audio/wav") : null,
     }));
     activeChunkIndex = -1;
+    lastPlayedTarget = "master";
 
     const clip = data.clipping;
     const tel = data.telemetry;
@@ -493,12 +517,23 @@ async function narrateChapter() {
           ? "Casual Spoken"
           : "Formal";
     currentStyleText = styleLabel;
+    const clipSummary = clip
+      ? clip.raw_clipped_samples > 0
+        ? `${clip.duration_sec}s · raw clipped ${clip.raw_clipped_samples} (scaled ${clip.peak})`
+        : `${clip.duration_sec}s · clipped 0`
+      : `${data.total_ms} ms`;
+    const clipPillCls =
+      data.bulbul_safe === false
+        ? "err"
+        : clip && clip.raw_clipped_samples > 0
+          ? "warn"
+          : "ok";
     el("playerArea").className = "audio-box";
     el("playerArea").innerHTML = `
       <div class="book-prose" aria-live="polite">
         <div class="row-between" style="margin-bottom:8px;">
           <span id="activePageFolio" class="book-prose-folio" style="margin:0;">PAGE 1 OF ${Math.max(1, activeChunks.length)} · ${styleLabel}</span>
-          <span class="pill ${data.bulbul_safe === false ? "err" : "ok"}">${clip ? `${clip.duration_sec}s · clipped ${clip.clipped_samples}` : `${data.total_ms} ms`}</span>
+          <span class="pill ${clipPillCls}">${clipSummary}</span>
         </div>
         <p id="activePageText" class="book-prose-text">${escapeHtml(firstChunk.text)}</p>
         <div class="page-progress" aria-hidden="true"><span id="pageProgressFill" style="width:${100 / Math.max(1, activeChunks.length)}%"></span></div>
@@ -518,6 +553,10 @@ async function narrateChapter() {
 
     masterAudioEl = el("masterAudio");
     chunkAudioEl = el("chunkAudio");
+    masterAudioEl.addEventListener("play", () => {
+      lastPlayedTarget = "master";
+      if (chunkAudioEl && !chunkAudioEl.paused) chunkAudioEl.pause();
+    });
     chunkAudioEl.onended = () => {
       if (activeChunkIndex + 1 < activeChunks.length) playChunkAt(activeChunkIndex + 1);
     };
@@ -549,8 +588,8 @@ async function narrateChapter() {
         </div>
         <div class="row" style="margin-top:8px;">
           <span class="pill ${isSafe ? "ok" : "err"}">${isSafe ? "bulbul-safe: ON" : "RAW UNPROTECTED"}</span>
-          ${clip ? `<span class="pill ${clip.clipped_samples === 0 ? "ok" : "warn"}">peak ${clip.peak} · clipped ${clip.clipped_samples}</span>` : ""}
-          ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">limiter ${tel.headroom_applied ? "ON" : isSafe ? "idle" : "OFF"}</span>` : ""}
+          ${clip ? `<span class="pill ${clip.raw_clipped_samples === 0 ? "ok" : "warn"}">raw clipped ${clip.raw_clipped_samples ?? clip.clipped_samples} · out peak ${clip.peak}</span>` : ""}
+          ${tel ? `<span class="pill">chars ${tel.total_chars}</span><span class="pill">avg ${tel.avg_chunk_ms}ms</span><span class="pill">retries ${tel.total_retries}</span><span class="pill ${tel.headroom_applied ? "ok" : ""}">ceiling ${tel.headroom_applied ? "ON" : isSafe ? "idle" : "OFF"}</span>` : ""}
           <span class="pill">repairs ${repairs.length}</span>
           <span class="pill ${warns.length ? "warn" : "ok"}">warnings ${warns.length}</span>
         </div>
@@ -670,12 +709,13 @@ async function submitDoubt({ question = null, audio_base64 = null, audio_mime = 
       status.textContent = `Error: ${data.error}`;
       return;
     }
-    const url = b64ToBlobUrl(data.audio_base64, data.mime_type);
+    revokeUrl(currentDoubtUrl);
+    currentDoubtUrl = b64ToBlobUrl(data.audio_base64, data.mime_type);
     el("doubtOut").innerHTML = `
       <div class="card">
         <div class="muted"><strong>You asked:</strong> ${escapeHtml(data.question)}</div>
         <p style="margin:6px 0;">${escapeHtml(data.answer)}</p>
-        <audio controls autoplay src="${url}"></audio>
+        <audio controls autoplay src="${currentDoubtUrl}"></audio>
       </div>
     `;
     status.textContent = "Spoken explanation ready.";
@@ -697,18 +737,22 @@ async function toggleMic() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     micChunks = [];
-    const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/wav";
-    mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
+    const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+    const pickedMime = candidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m));
+    mediaRecorder = pickedMime
+      ? new MediaRecorder(stream, { mimeType: pickedMime })
+      : new MediaRecorder(stream);
+    const actualMime = mediaRecorder.mimeType || pickedMime || "audio/webm";
     mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) micChunks.push(e.data);
     };
     mediaRecorder.onstop = async () => {
       stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(micChunks, { type: mime });
+      const blob = new Blob(micChunks, { type: actualMime });
       const reader = new FileReader();
       reader.onloadend = () => {
         const b64 = String(reader.result || "").split(",")[1];
-        submitDoubt({ audio_base64: b64, audio_mime: mime });
+        submitDoubt({ audio_base64: b64, audio_mime: actualMime });
       };
       reader.readAsDataURL(blob);
     };
@@ -735,6 +779,7 @@ async function init() {
     b.onclick = () => {
       el("chapterInput").value = s.text;
       el("sourceLang").value = s.lang;
+      if (el("voiceSearch")) el("voiceSearch").value = "";
       if (s.lang === "hi-IN") {
         el("targetLang").value = "hi-IN";
         loadVoices("hi-IN");
@@ -752,9 +797,62 @@ async function init() {
   el("fileUpload").onchange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const lower = (file.name || "").toLowerCase();
+    const isDoc =
+      file.type === "application/pdf" ||
+      file.type.startsWith("image/") ||
+      /\.(pdf|png|jpg|jpeg|webp)$/.test(lower);
+    if (isDoc) {
+      el("narrateStatus").textContent = "Extracting textbook text via Sarvam Document AI...";
+      announce("Extracting text from document using Sarvam Document AI.");
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Could not read uploaded file"));
+          reader.readAsDataURL(file);
+        });
+        const b64 = dataUrl.split(",")[1] || "";
+        const mime =
+          file.type ||
+          (lower.endsWith(".pdf")
+            ? "application/pdf"
+            : lower.endsWith(".png")
+              ? "image/png"
+              : lower.endsWith(".webp")
+                ? "image/webp"
+                : "image/jpeg");
+        const res = await fetch("/api/parse-document", {
+          method: "POST",
+          headers: getHeaders(),
+          body: JSON.stringify({
+            file_base64: b64,
+            filename: file.name,
+            mime_type: mime,
+            language: el("sourceLang").value,
+          }),
+        });
+        const parsed = await res.json();
+        if (!parsed.ok) {
+          el("narrateStatus").textContent = `Document AI error: ${parsed.error}`;
+          announce(`Document extraction failed: ${parsed.error}`);
+          return;
+        }
+        el("chapterInput").value = parsed.text || "";
+        saveState();
+        const msg = `Extracted ${parsed.blocks_count} blocks from ${parsed.pages_processed} page(s) via Document AI (job ${parsed.job_id})`;
+        el("narrateStatus").textContent = msg;
+        announce(msg);
+      } catch (err) {
+        el("narrateStatus").textContent = `Document upload error: ${err.message}`;
+      }
+      e.target.value = "";
+      return;
+    }
     el("chapterInput").value = await file.text();
     saveState();
     announce(`Loaded file ${file.name}`);
+    e.target.value = "";
   };
 
   const setScale = (s) => {
@@ -859,7 +957,10 @@ async function init() {
     if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
     if (e.code === "Space") {
       e.preventDefault();
-      const activeEl = chunkAudioEl && !chunkAudioEl.paused ? chunkAudioEl : masterAudioEl;
+      const activeEl =
+        lastPlayedTarget === "chunk" && chunkAudioEl && chunkAudioEl.src
+          ? chunkAudioEl
+          : masterAudioEl;
       if (activeEl) activeEl.paused ? activeEl.play() : activeEl.pause();
     } else if (e.key.toLowerCase() === "j") {
       playChunkAt(activeChunkIndex <= 0 ? 0 : activeChunkIndex - 1);
