@@ -216,9 +216,7 @@ pub struct BulbulSafeClient {
 
 impl BulbulSafeClient {
     pub fn new(config: ClientConfig) -> Result<Self, BulbulError> {
-        let http = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()?;
+        let http = reqwest::Client::builder().timeout(config.timeout).build()?;
         let semaphore = Arc::new(Semaphore::new(config.max_in_flight.max(1)));
         Ok(Self {
             http,
@@ -370,7 +368,10 @@ impl BulbulSafeClient {
 
             let resp = match resp {
                 Ok(r) => r,
-                Err(err) if attempt < self.config.max_retries && (err.is_timeout() || err.is_connect()) => {
+                Err(err)
+                    if attempt < self.config.max_retries
+                        && (err.is_timeout() || err.is_connect()) =>
+                {
                     tokio::time::sleep(Duration::from_millis(750 * (1u64 << attempt))).await;
                     continue;
                 }
@@ -765,12 +766,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            client.prepare_request("hello", &good).payload.dict_id.as_deref(),
+            client
+                .prepare_request("hello", &good)
+                .payload
+                .dict_id
+                .as_deref(),
             Some("p_abc12345")
         );
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt.block_on(client.speak("<happy>   </happy> [LAUGH]", &SpeakOptions::default(), false));
+        let err = rt.block_on(client.speak(
+            "<happy>   </happy> [LAUGH]",
+            &SpeakOptions::default(),
+            false,
+        ));
         assert!(matches!(err, Err(BulbulError::EmptyText)));
     }
 }

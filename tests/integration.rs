@@ -56,7 +56,8 @@ async fn spawn_mock(app: Router) -> String {
 async fn semaphore_caps_concurrency_at_four() {
     let active = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
-    let wav_b64 = base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[1200; 2200], 22050));
+    let wav_b64 =
+        base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[1200; 2200], 22050));
 
     let a_cl = active.clone();
     let p_cl = peak.clone();
@@ -88,7 +89,9 @@ async fn semaphore_caps_concurrency_at_four() {
 
     // Generate enough sentences to force 10 separate chunks at max_chars=80
     let text = (1..=10)
-        .map(|i| format!("Sentence number {i} contains enough words to stay in its own chunk cleanly."))
+        .map(|i| {
+            format!("Sentence number {i} contains enough words to stay in its own chunk cleanly.")
+        })
         .collect::<Vec<_>>()
         .join(" ");
 
@@ -104,7 +107,11 @@ async fn semaphore_caps_concurrency_at_four() {
         .await
         .unwrap();
 
-    assert!(res.chunks.len() >= 10, "expected >=10 chunks, got {}", res.chunks.len());
+    assert!(
+        res.chunks.len() >= 10,
+        "expected >=10 chunks, got {}",
+        res.chunks.len()
+    );
     assert!(
         peak.load(Ordering::SeqCst) <= 4,
         "peak concurrency exceeded 4: {}",
@@ -118,7 +125,8 @@ async fn semaphore_caps_concurrency_at_four() {
 #[tokio::test]
 async fn retries_429_and_503_with_backoff_and_succeeds() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let wav_b64 = base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[800; 1000], 22050));
+    let wav_b64 =
+        base64::engine::general_purpose::STANDARD.encode(make_pcm_wav(&[800; 1000], 22050));
 
     let att = attempts.clone();
     let app = Router::new().route(
@@ -165,7 +173,11 @@ async fn retries_429_and_503_with_backoff_and_succeeds() {
     let client = BulbulSafeClient::new(cfg).unwrap();
 
     let res = client
-        .speak("Simple retry test sentence.", &SpeakOptions::default(), false)
+        .speak(
+            "Simple retry test sentence.",
+            &SpeakOptions::default(),
+            false,
+        )
         .await
         .unwrap();
 

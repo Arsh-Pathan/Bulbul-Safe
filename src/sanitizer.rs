@@ -268,7 +268,9 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             if VALID_SOUND_TAGS.contains(&upper.as_str()) {
                 return format!("[{upper}]");
             }
-            if opts.map_aliases && let Some(snd) = map_sound_alias(&lower) {
+            if opts.map_aliases
+                && let Some(snd) = map_sound_alias(&lower)
+            {
                 repairs.push(format!("Mapped {full} -> [{snd}]"));
                 return format!("[{snd}]");
             }
@@ -395,7 +397,8 @@ mod tests {
         assert!(out.text.contains("code example omitted for audio"));
         assert!(!out.text.contains("|"));
 
-        let tag_only = sanitize_for_bulbul("<happy>   </happy> [LAUGH]", &SanitizeOptions::default());
+        let tag_only =
+            sanitize_for_bulbul("<happy>   </happy> [LAUGH]", &SanitizeOptions::default());
         assert!(!tag_only.has_speakable_text);
     }
 }

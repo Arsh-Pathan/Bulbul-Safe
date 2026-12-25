@@ -11,7 +11,9 @@ pub enum WavError {
     MalformedHeader,
     #[error("no valid WAV chunks to stitch")]
     EmptyInput,
-    #[error("WAV format mismatch: chunk {index} has {got_sr}Hz/{got_ch}ch vs {expected_sr}Hz/{expected_ch}ch")]
+    #[error(
+        "WAV format mismatch: chunk {index} has {got_sr}Hz/{got_ch}ch vs {expected_sr}Hz/{expected_ch}ch"
+    )]
     FormatMismatch {
         index: usize,
         expected_sr: u32,
@@ -103,9 +105,10 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     let start = data_pos + 8;
     let end = (start + data_len).min(buf.len());
     let pcm = &buf[start..end];
-    let bytes_per_sec =
-        (sample_rate as usize * num_channels.max(1) as usize * (bits_per_sample.max(8) / 8) as usize)
-            .max(1);
+    let bytes_per_sec = (sample_rate as usize
+        * num_channels.max(1) as usize
+        * (bits_per_sample.max(8) / 8) as usize)
+        .max(1);
     let duration_sec = ((pcm.len() as f64 / bytes_per_sec as f64) * 100.0).round() / 100.0;
 
     Ok(ParsedWav {
@@ -125,8 +128,8 @@ pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
     let mut sum_sq: f64 = 0.0;
     let mut count: usize = 0;
 
-    for frame in parsed.pcm.chunks_exact(2) {
-        let sample = i16::from_le_bytes([frame[0], frame[1]]) as i32;
+    for frame in parsed.pcm.as_chunks::<2>().0 {
+        let sample = i16::from_le_bytes(*frame) as i32;
         let abs = sample.abs();
         if abs > max_abs {
             max_abs = abs;
@@ -140,7 +143,11 @@ pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
     }
 
     let rms = (sum_sq / count.max(1) as f64).sqrt();
-    let rms_db = if rms > 1e-6 { 20.0 * rms.log10() } else { -60.0 };
+    let rms_db = if rms > 1e-6 {
+        20.0 * rms.log10()
+    } else {
+        -60.0
+    };
 
     Ok(ClippingReport {
         sample_rate: parsed.sample_rate,
@@ -159,8 +166,8 @@ pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>,
     let parsed = parse_wav(buf)?;
     let ceiling_linear = 10f64.powf(ceiling_dbfs.min(-0.1) / 20.0);
     let mut max_abs: f64 = 0.0;
-    for frame in parsed.pcm.chunks_exact(2) {
-        let s = (i16::from_le_bytes([frame[0], frame[1]]) as f64 / 32_768.0).abs();
+    for frame in parsed.pcm.as_chunks::<2>().0 {
+        let s = (i16::from_le_bytes(*frame) as f64 / 32_768.0).abs();
         if s > max_abs {
             max_abs = s;
         }
@@ -177,8 +184,8 @@ pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>,
         parsed.bits_per_sample,
         parsed.pcm.len(),
     ));
-    for frame in parsed.pcm.chunks_exact(2) {
-        let s = i16::from_le_bytes([frame[0], frame[1]]) as f64;
+    for frame in parsed.pcm.as_chunks::<2>().0 {
+        let s = i16::from_le_bytes(*frame) as f64;
         let scaled = (s * gain).round().clamp(-32767.0, 32767.0) as i16;
         out.extend_from_slice(&scaled.to_le_bytes());
     }

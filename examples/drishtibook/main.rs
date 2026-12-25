@@ -31,7 +31,9 @@ struct AppState {
 
 impl AppState {
     fn resolve_key(&self, headers: &HeaderMap) -> Option<String> {
-        if let Some(h) = headers.get("x-sarvam-api-key").and_then(|v| v.to_str().ok())
+        if let Some(h) = headers
+            .get("x-sarvam-api-key")
+            .and_then(|v| v.to_str().ok())
             && !h.trim().is_empty()
         {
             return Some(h.trim().to_string());
@@ -334,11 +336,21 @@ async fn doubt(
     let question = if let Some(b64) = req.audio_base64.filter(|s| !s.trim().is_empty()) {
         let audio_bytes = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
-            .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("Invalid audio base64: {e}")))?;
+            .map_err(|e| {
+                err_json(
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid audio base64: {e}"),
+                )
+            })?;
         let mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
         let ext = if mime.contains("wav") { "wav" } else { "webm" };
         let tr = companion
-            .transcribe(audio_bytes, &format!("doubt.{ext}"), mime, Some(&req.language_code))
+            .transcribe(
+                audio_bytes,
+                &format!("doubt.{ext}"),
+                mime,
+                Some(&req.language_code),
+            )
             .await
             .map_err(|e| err_json(StatusCode::BAD_GATEWAY, format!("Saaras STT failed: {e}")))?;
         tr.transcript
@@ -363,7 +375,10 @@ async fn doubt(
          (using native script) strictly grounded in the chapter below. \
          Keep the answer under 350 characters. Do NOT use Markdown, bullet points, or asterisks."
     );
-    let prompt = format!("CHAPTER:\n{}\n\nSTUDENT QUESTION:\n{}", req.chapter, question);
+    let prompt = format!(
+        "CHAPTER:\n{}\n\nSTUDENT QUESTION:\n{}",
+        req.chapter, question
+    );
 
     let answer = companion
         .chat(&sys, &prompt, 320)

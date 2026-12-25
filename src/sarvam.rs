@@ -101,7 +101,9 @@ impl SarvamCompanionClient {
             let mut slice_buf = String::new();
             let mut chunks = Vec::new();
             for sentence in trimmed.split_inclusive(&['.', '!', '?', '।'][..]) {
-                if slice_buf.chars().count() + sentence.chars().count() > 1400 && !slice_buf.is_empty() {
+                if slice_buf.chars().count() + sentence.chars().count() > 1400
+                    && !slice_buf.is_empty()
+                {
                     chunks.push(std::mem::take(&mut slice_buf));
                 }
                 slice_buf.push_str(sentence);
@@ -130,7 +132,9 @@ impl SarvamCompanionClient {
                     return Err(BulbulError::Api { status, message });
                 }
                 let parsed: TranslateRes = res.json().await?;
-                if parsed.translated_text.contains("assuming the subject is female")
+                if parsed
+                    .translated_text
+                    .contains("assuming the subject is female")
                     || parsed.translated_text.contains("'title': 'Female'")
                 {
                     return Err(BulbulError::Api {

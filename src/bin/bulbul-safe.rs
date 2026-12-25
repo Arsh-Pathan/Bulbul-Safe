@@ -74,7 +74,10 @@ async fn run_batch(input_dir: &str, out_dir: &str, flags: &HashMap<String, Strin
         .filter(|p| {
             p.is_file()
                 && matches!(
-                    p.extension().and_then(|s| s.to_str()).map(|s| s.to_lowercase()).as_deref(),
+                    p.extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_lowercase())
+                        .as_deref(),
                     Some("txt" | "md" | "html" | "htm")
                 )
         })
@@ -117,7 +120,10 @@ async fn run_batch(input_dir: &str, out_dir: &str, flags: &HashMap<String, Strin
     let mut entries = Vec::new();
     for (idx, file) in files.iter().enumerate() {
         let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-        let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("output");
         let raw = match fs::read_to_string(file) {
             Ok(t) => t,
             Err(e) => {
@@ -136,7 +142,11 @@ async fn run_batch(input_dir: &str, out_dir: &str, flags: &HashMap<String, Strin
                     continue;
                 }
                 let dur = res.clipping.as_ref().map(|c| c.duration_sec).unwrap_or(0.0);
-                let clipped = res.clipping.as_ref().map(|c| c.clipped_samples).unwrap_or(0);
+                let clipped = res
+                    .clipping
+                    .as_ref()
+                    .map(|c| c.clipped_samples)
+                    .unwrap_or(0);
                 println!(
                     "  [{}/{}] {name} -> {stem}.wav ({dur:.2}s, {} chunks, clipped={clipped}, repairs={})",
                     idx + 1,
@@ -212,10 +222,13 @@ async fn run_audit(out_file: Option<&str>) {
                 speaker: Some("aparna_en_companion".to_string()),
                 ..Default::default()
             };
-            c.synthesize_chunk(&format!("<happy>Audit concurrency probe {i}.</happy>"), &opts)
-                .await
-                .map(|(_, r, _)| ("200".to_string(), r.request_id))
-                .unwrap_or_else(|e| (e.to_string(), None))
+            c.synthesize_chunk(
+                &format!("<happy>Audit concurrency probe {i}.</happy>"),
+                &opts,
+            )
+            .await
+            .map(|(_, r, _)| ("200".to_string(), r.request_id))
+            .unwrap_or_else(|e| (e.to_string(), None))
         }));
     }
     let mut ok_count = 0usize;
@@ -230,9 +243,7 @@ async fn run_audit(out_file: Option<&str>) {
         }
         conc_details.push(json!({ "status": status, "request_id": rid }));
     }
-    println!(
-        "  [1/6] Concurrency 5x:   {ok_count}/5 succeeded, hit_429={hit_429}"
-    );
+    println!("  [1/6] Concurrency 5x:   {ok_count}/5 succeeded, hit_429={hit_429}");
     checks.push(json!({
         "probe": "concurrency_5x",
         "succeeded": ok_count,
@@ -259,7 +270,10 @@ async fn run_audit(out_file: Option<&str>) {
                 .await
                 .map(|t| t.transcript)
                 .unwrap_or_else(|e| format!("[STT error: {e}]"));
-            println!("  [2/6] Bracket tags:     heard=\"{heard}\" | warnings={:?}", rep.warnings);
+            println!(
+                "  [2/6] Bracket tags:     heard=\"{heard}\" | warnings={:?}",
+                rep.warnings
+            );
             json!({ "probe": "unsupported_brackets", "input": bracket_text, "heard": heard, "warnings": rep.warnings, "request_id": rep.request_id })
         }
         Err(e) => {
@@ -288,7 +302,10 @@ async fn run_audit(out_file: Option<&str>) {
                 .await
                 .map(|t| t.transcript)
                 .unwrap_or_else(|e| format!("[STT error: {e}]"));
-            println!("  [3/6] HTML tag leak:    heard=\"{heard}\" | warnings={:?}", rep.warnings);
+            println!(
+                "  [3/6] HTML tag leak:    heard=\"{heard}\" | warnings={:?}",
+                rep.warnings
+            );
             json!({ "probe": "html_literal_readout", "input": html_text, "heard": heard, "warnings": rep.warnings, "request_id": rep.request_id })
         }
         Err(e) => {
@@ -452,10 +469,7 @@ async fn main() {
                 eprintln!("Usage: bulbul-safe batch <input_dir> --out <output_dir>");
                 process::exit(1);
             };
-            let out_dir = flags
-                .get("out")
-                .map(String::as_str)
-                .unwrap_or("outputs");
+            let out_dir = flags.get("out").map(String::as_str).unwrap_or("outputs");
             run_batch(in_dir, out_dir, &flags).await;
         }
         "audit" => {

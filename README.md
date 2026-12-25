@@ -79,8 +79,14 @@ cargo run --bin bulbul-safe -- voices --domain audiobook
 # Preview tag, HTML, and STEM formula sanitization
 cargo run --bin bulbul-safe -- sanitize "<b>Chapter 1</b> [YAWN] (whispering) If x^2 ≥ 4"
 
-# Narrate any long .txt or .md chapter directly into a stitched, clip-checked WAV
+# Narrate any long .txt, .md, or .html chapter directly into a stitched, clip-checked WAV
 cargo run --bin bulbul-safe -- speak chapter.txt --out chapter.wav --lang hi-IN --speaker shruti_hi_edtech
+
+# Batch-convert an entire folder of chapters into WAVs + batch-report.json
+cargo run --bin bulbul-safe -- batch ./chapters --out ./audio_out --lang hi-IN
+
+# Run the live Pre-GA diagnostic audit suite (saves full JSON with request_ids)
+cargo run --bin bulbul-safe -- audit --out audit-run.json
 ```
 
 ### 4. Launch the `DrishtiBook` Accessible Reader Example App
@@ -88,6 +94,32 @@ cargo run --bin bulbul-safe -- speak chapter.txt --out chapter.wav --lang hi-IN 
 cargo run --example drishtibook
 # Open http://localhost:3000
 ```
+Features:
+- **224-voice live preview** (`🔊 Preview`) before narrating a whole chapter
+- **`.txt`, `.md`, and `.html` uploads** (automatically strips `<script>`/`<style>` & code fences)
+- **Offline Study Pack export (`.html`)** with embedded base64 audio, chapter text, and flashcards
+- **`localStorage` persistence** for chapter text, languages, font scale, and High Contrast mode
+- **Live `bulbul-safe` Protection Log** with telemetry pills & one-click **Copy Bug Report**
+
+---
+
+## 2-Day Testing & Bug-Hunting Checklist
+
+Use `bulbul-safe audit` and `DrishtiBook` over the next 2 days to capture fresh empirical findings for Sarvam's speech team:
+- [ ] Run `cargo run --bin bulbul-safe -- audit --out audit-day2.json` daily and diff warnings/latencies.
+- [ ] Test all 11 languages with `batch` on real NCERT/regional prose (especially **Malayalam**, **Odia**, **Gujarati**, **Assamese via `bn-IN`**).
+- [ ] Stress-test `dict_id` pronunciation overrides and check `REST` (`404`) vs `Stream` (`500`) behavior.
+- [ ] Listen by ear to mixed Indian/US comma numbers (`₹12,34,567` vs `$1,234,567`) to isolate TTS vs `saaras:v3` STT errors.
+- [ ] Submit new verified `request_id`s to [`BULBUL_V4_PRO_AUDIT.md`](./BULBUL_V4_PRO_AUDIT.md) and Sarvam's Tally feedback form.
+
+---
+
+## CI & Quality Checks
+GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) runs:
+- `cargo fmt --all -- --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets` (unit + mock-HTTP integration tests)
+- `cargo build --release --bin bulbul-safe`
 
 ---
 
