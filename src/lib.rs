@@ -5,5 +5,7 @@
 //! gibberish on unsupported `[BRACKET]` tags, 500-character Indic Unicode
 //! chunking limits, emotion decay across long texts, and hard PCM clipping.
 
+pub mod chunker;
 pub mod sanitizer;
 pub mod voices;
+pub mod wav;
