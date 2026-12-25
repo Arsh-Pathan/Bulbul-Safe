@@ -98,11 +98,11 @@ cargo run --bin bulbul-safe -- speak --text "<b>Tip:</b> Dr. Rao paid ₹1,25,00
 # Synthesize from stdin with loudness normalization and Hann crossfade
 echo "Namaste dosto, aaj hum physics padhenge." | cargo run --bin bulbul-safe -- speak - --out lesson.wav --target-lufs -16
 
-# Run golden evaluation suite (emits eval-report.json, junit.xml, and eval-summary.md in ./eval-out)
+# Run golden evaluation suite (emits report.json, report.junit.xml, and report.md in ./eval-out)
 cargo run --bin bulbul-safe -- eval --suite tests/golden_suite.json --out-dir ./eval-out
 
 # Compare against a saved baseline (exits non-zero on regression)
-cargo run --bin bulbul-safe -- eval --suite tests/golden_suite.json --compare ./baseline/eval-report.json --fail-on-regression --out-dir ./eval-out
+cargo run --bin bulbul-safe -- eval --suite tests/golden_suite.json --compare ./baseline/report.json --fail-on-regression --out-dir ./eval-out
 
 # Benchmark TTFB, RTF, and chunk latency percentiles
 cargo run --bin bulbul-safe -- bench --runs 12 --concurrency 4 --json

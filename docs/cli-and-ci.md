@@ -61,12 +61,12 @@ bulbul-safe eval \
 # Compare against saved baseline (non-zero exit on regression)
 bulbul-safe eval \
   --suite tests/golden_suite.json \
-  --compare ./baseline/eval-report.json \
+  --compare ./baseline/report.json \
   --fail-on-regression \
   --out-dir ./eval-out
 ```
 
-`--out-dir` writes `eval-report.json`, `junit.xml`, and `eval-summary.md`. Pass `--asr-verify` to enable round-trip `saaras:v3` WER/CER scoring and `--base-url <URL>` to target an alternate endpoint.
+`--out-dir` writes `report.json`, `report.junit.xml`, and `report.md`. Pass `--asr-verify` to enable round-trip `saaras:v3` WER/CER scoring and `--base-url <URL>` to target an alternate endpoint.
 
 ### `bench`
 Measure `ttfb_p50` / `ttfb_p95`, chunk latency percentiles (`p50` / `p95`), and throughput across repeated runs.

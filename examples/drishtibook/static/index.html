@@ -10,18 +10,59 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Serif+Devanagari:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=0.4.0" />
-    <link rel="stylesheet" href="/docs.css?v=0.4.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.4.2" />
+    <link rel="stylesheet" href="/docs.css?v=0.4.2" />
   </head>
   <body>
+    <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="ico-brand" viewBox="0 0 24 24" fill="none">
+          <path d="M12 3.2C13.7 5.2 14.3 7.1 12 9.4C9.7 7.1 10.3 5.2 12 3.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+          <path d="M12 20.8C13.7 18.8 14.3 16.9 12 14.6C9.7 16.9 10.3 18.8 12 20.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+          <path d="M5.4 6.4C7.9 6.7 9.3 7.8 9.6 10.3C7.1 9.9 5.8 8.6 5.4 6.4Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          <path d="M18.6 6.4C16.1 6.7 14.7 7.8 14.4 10.3C16.9 9.9 18.2 8.6 18.6 6.4Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          <path d="M5.4 17.6C7.9 17.3 9.3 16.2 9.6 13.7C7.1 14.1 5.8 15.4 5.4 17.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          <path d="M18.6 17.6C16.1 17.3 14.7 16.2 14.4 13.7C16.9 14.1 18.2 15.4 18.6 17.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          <path d="M8.8 12H8.81M12 10.2V13.8M15.2 12H15.21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </symbol>
+        <symbol id="ico-flourish" viewBox="0 0 160 26" fill="none">
+          <path d="M8 20H58C64 20 67 14 63 10C59 6 53 8 54 13C55 17 59 17 61 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          <path d="M52 20C44 20 39 14 37 7C43 9 48 13 49 18" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+          <path d="M40 20C33 19 28 15 26 10C32 12 36 15 37 19" fill="currentColor" fill-opacity="0.18" />
+          <path d="M152 20H102C96 20 93 14 97 10C101 6 107 8 106 13C105 17 101 17 99 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          <path d="M108 20C116 20 121 14 123 7C117 9 112 13 111 18" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+          <path d="M120 20C127 19 132 15 134 10C128 12 124 15 123 19" fill="currentColor" fill-opacity="0.18" />
+          <path d="M80 7L81.8 12.2L87 14L81.8 15.8L80 21L78.2 15.8L73 14L78.2 12.2L80 7Z" fill="currentColor" fill-opacity="0.92" />
+        </symbol>
+        <symbol id="ico-sparkle" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 1L9.8 6.2L15 8L9.8 9.8L8 15L6.2 9.8L1 8L6.2 6.2L8 1Z" />
+        </symbol>
+        <symbol id="ico-doc" viewBox="0 0 24 24" fill="none">
+          <path d="M6 3.5H14L18.5 8V20.5H6V3.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+          <path d="M14 3.5V8H18.5M9 12H15M9 16H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </symbol>
+        <symbol id="ico-translate" viewBox="0 0 24 24" fill="none">
+          <path d="M4 6H14M9 4V6M6.5 6C7 10 9.5 13 13 14.5M11.5 6C11 9.5 8.8 12.5 5.5 14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          <path d="M13 19L16.5 10L20 19M14.3 16H18.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </symbol>
+        <symbol id="ico-mic" viewBox="0 0 24 24" fill="none">
+          <rect x="9" y="3.5" width="6" height="10.5" rx="3" stroke="currentColor" stroke-width="1.6" />
+          <path d="M5.5 11.5C5.5 15.1 8.4 18 12 18C15.6 18 18.5 15.1 18.5 11.5M12 18V21M9 21H15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </symbol>
+      </defs>
+    </svg>
+
     <a href="#mainContent" class="skip-link">Skip to reader</a>
     <div class="sarvam-aura" aria-hidden="true"></div>
 
     <header class="topbar" id="siteTopbar">
-      <div class="brand">
+      <a class="brand-link" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg><use href="#ico-brand"></use></svg>
+        </span>
         <span class="wordmark-main">DrishtiBook</span>
         <span class="wordmark-sub">by bulbul-safe</span>
-      </div>
+      </a>
 
       <nav class="topbar-nav" aria-label="Primary">
         <a href="/docs">Docs</a>
@@ -76,23 +117,18 @@
 
     <!-- Editorial Hero Header -->
     <section class="sarvam-hero-strip" aria-label="DrishtiBook overview">
-      <svg class="hero-motif" width="104" height="24" viewBox="0 0 104 24" fill="none" aria-hidden="true">
-        <path d="M4 20H40C44 20 46 16 44 12C42 8 36 8 35 12C34 15 37 17 39.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
-        <path d="M36 20C30 20 26 16 25 10C29 11 32 14 33 18" fill="#ffffff" fill-opacity="0.84" />
-        <path d="M27 20C21 19 18 16 17 12C21 13 24 15.5 25 19" fill="#ffffff" fill-opacity="0.72" />
-        <path d="M100 20H64C60 20 58 16 60 12C62 8 68 8 69 12C70 15 67 17 64.5 16" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" />
-        <path d="M68 20C74 20 78 16 79 10C75 11 72 14 71 18" fill="#ffffff" fill-opacity="0.84" />
-        <path d="M77 20C83 19 86 16 87 12C83 13 80 15.5 79 19" fill="#ffffff" fill-opacity="0.72" />
-        <circle cx="52" cy="14" r="2.2" fill="#ffffff" fill-opacity="0.92" />
-      </svg>
+      <svg class="motif-flourish" aria-hidden="true"><use href="#ico-flourish"></use></svg>
       <div class="hero-eyebrow">
         <span class="eyebrow-rule" aria-hidden="true"></span>
-        <span>Reference Demo · Built on bulbul-safe</span>
+        <span class="eyebrow-star">
+          <svg aria-hidden="true"><use href="#ico-sparkle"></use></svg>
+          <span>Reference Demo · Built on bulbul-safe</span>
+        </span>
         <span class="eyebrow-rule" aria-hidden="true"></span>
       </div>
       <h1 class="hero-headline">Regional textbooks, read aloud cleanly</h1>
       <p class="hero-subtitle">
-        Drop a PDF, textbook photo, or notes. Listen in 11 Indian languages and ask questions by voice.
+        Drop a PDF, textbook photo, or notes. Listen in 11 Indian languages + English and ask questions by voice.
       </p>
     </section>
 
@@ -102,13 +138,13 @@
     <main id="mainContent" class="playground-shell">
       <div class="stage-tabs-wrap">
         <div class="reader-tabs" role="tablist" aria-label="Workspace">
-          <button id="tabRead" class="tab-btn" type="button" role="tab" aria-selected="true">
+          <button id="tabRead" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panelRead">
             Listen &amp; Read
           </button>
-          <button id="tabDoubt" class="tab-btn" type="button" role="tab" aria-selected="false">
+          <button id="tabDoubt" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panelDoubt">
             Ask a Doubt
           </button>
-          <button id="tabNotes" class="tab-btn" type="button" role="tab" aria-selected="false">
+          <button id="tabNotes" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panelNotes">
             Notes &amp; Safety
             <span id="notesBadge" class="tab-badge" style="display:none;"></span>
           </button>
@@ -191,7 +227,7 @@
               </div>
 
               <div id="rawModeBanner" class="raw-banner" style="display:none;" role="alert">
-                <strong>Raw mode (bulbul-safe OFF):</strong> Sanitization, chunking, Semaphore(4), loudness clamping, and the clip limiter are bypassed.
+                <strong>Raw mode (bulbul-safe OFF):</strong> Sanitization, chunking, AIMD limiter (max 4), loudness clamping, and headroom gain scaling are bypassed.
               </div>
 
               <details class="more-options">
@@ -202,7 +238,7 @@
                     <select id="sourceLang"></select>
                   </div>
                   <div class="field">
-                    <label for="voiceSearch">Filter <span id="voiceCount">224</span> Pro voices</label>
+                    <label for="voiceSearch">Showing <span id="voiceCount">224</span> voices (search all 224)</label>
                     <input id="voiceSearch" type="search" placeholder="Search edtech, gu, audiobook..." aria-label="Filter voices" />
                   </div>
                   <div class="field">
@@ -309,38 +345,44 @@
         </div>
       </section>
 
+      <div class="section-divider" aria-hidden="true">
+        <span class="rule"></span>
+        <svg><use href="#ico-sparkle"></use></svg>
+        <span class="rule"></span>
+      </div>
+
       <!-- Compact Sarvam 5-Product Stack Strip -->
       <section class="stack-strip" aria-label="Sarvam AI models used">
         <div class="stack-card">
-          <div class="stack-num">01</div>
+          <div class="ico-badge tone-indigo" aria-hidden="true"><span class="ico-devanagari">अ</span></div>
           <div>
             <h3>bulbul:v4-pro</h3>
             <p>Safe chunked narration</p>
           </div>
         </div>
         <div class="stack-card">
-          <div class="stack-num">02</div>
+          <div class="ico-badge tone-saffron" aria-hidden="true"><svg><use href="#ico-doc"></use></svg></div>
           <div>
             <h3>Document AI</h3>
             <p>PDF &amp; photo OCR</p>
           </div>
         </div>
         <div class="stack-card">
-          <div class="stack-num">03</div>
+          <div class="ico-badge tone-indigo" aria-hidden="true"><svg><use href="#ico-translate"></use></svg></div>
           <div>
             <h3>mayura:v1 + Translate</h3>
             <p>Hinglish &amp; 11 Indic</p>
           </div>
         </div>
         <div class="stack-card">
-          <div class="stack-num">04</div>
+          <div class="ico-badge tone-sage" aria-hidden="true"><svg><use href="#ico-sparkle"></use></svg></div>
           <div>
-            <h3>sarvam-105b</h3>
+            <h3>sarvam-105b-conversations</h3>
             <p>Notes &amp; grounded Q&amp;A</p>
           </div>
         </div>
         <div class="stack-card">
-          <div class="stack-num">05</div>
+          <div class="ico-badge tone-ink" aria-hidden="true"><svg><use href="#ico-mic"></use></svg></div>
           <div>
             <h3>saaras:v3</h3>
             <p>Voice doubt STT</p>
@@ -369,6 +411,6 @@
       </div>
     </dialog>
 
-    <script src="/app.js?v=0.4.0"></script>
+    <script src="/app.js?v=0.4.2"></script>
   </body>
 </html>

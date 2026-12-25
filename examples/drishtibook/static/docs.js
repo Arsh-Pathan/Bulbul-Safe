@@ -1,7 +1,7 @@
 const SANDBOX_PRESETS = [
   {
     label: "HTML + Tags + STEM",
-    text: "<b>Exam Tip:</b> Water boils at 100&deg;C [YAWN] (whispering) and x^2 >= 4 when &lt;angry&gt; is escaped.",
+    text: "<b>Exam Tip:</b> Water boils at 100&deg;C [YAWN] (whispering) and x^2 ≥ 4 when &lt;angry&gt; is escaped.",
   },
   {
     label: "Indic Currency & Date",
@@ -46,7 +46,7 @@ const PROBE_NOTES = {
     group: "routing",
     title: "Cold HTTP streaming latency",
     summary: "Headers in 206 ms, first audio chunk in 216 ms, 203,128 bytes in 1,514 ms total.",
-    guard: "Native streaming in Rust and persistent HTTP streaming in Python stdlib SDK.",
+    guard: "Streaming in Rust (synthesize_stream_with_callback) and buffered /stream mode in Python.",
   },
   regional_and_hidden_voices: {
     group: "routing",
@@ -290,7 +290,7 @@ function initSandbox() {
     btn.addEventListener("click", () => {
       presetsEl.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", String(c === btn)));
       dEl("sbInput").value = p.text;
-      if (p.label.includes("Devanagari")) dEl("sbMaxChars").value = "180";
+      dEl("sbMaxChars").value = p.label.includes("Devanagari") ? "180" : "440";
       runSandbox();
     });
     presetsEl.appendChild(btn);
@@ -328,7 +328,7 @@ function renderProbes(filter) {
             <div class="req-row">
               <span class="req-id" id="${spanId}">${esc(id)}</span>
               <span class="copy-wrap">
-                <button type="button" class="copy-btn on-light" command="--copy" commandfor="${spanId}" aria-label="Copy request ID">Copy</button>
+                <button type="button" class="copy-btn on-light" command="--copy" commandfor="${spanId}" aria-label="Copy request ID ${esc(id)}">Copy</button>
                 <span class="copy-status" role="status" aria-live="polite"></span>
               </span>
             </div>
@@ -340,7 +340,7 @@ function renderProbes(filter) {
         <article class="probe-card">
           <div class="probe-head">
             <span class="probe-name">${esc(item.probe)}</span>
-            <span class="pill ok">verified</span>
+            <span class="pill">probe logged</span>
           </div>
           <p class="probe-summary"><strong>${esc(meta.title)}:</strong> ${esc(meta.summary)}</p>
           <p class="probe-guard">Guard: ${esc(meta.guard)}</p>
@@ -372,6 +372,55 @@ async function initAuditExplorer() {
   });
 }
 
+function initScrollspy() {
+  const railLinks = Array.from(document.querySelectorAll('.docs-rail a[href^="#"]'));
+  if (!railLinks.length) return;
+  const targets = railLinks
+    .map((a) => document.getElementById(a.getAttribute("href").slice(1)))
+    .filter(Boolean);
+
+  const setActive = (activeLink) => {
+    railLinks.forEach((link) => {
+      const isAct = link === activeLink;
+      link.classList.toggle("target-current", isAct);
+      if (isAct) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    });
+  };
+
+  let ticking = false;
+  const syncByScroll = () => {
+    ticking = false;
+    const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40;
+    if (nearBottom) {
+      setActive(railLinks[railLinks.length - 1]);
+      return;
+    }
+    const anchorY = window.innerWidth <= 1080 ? 150 : 140;
+    let picked = railLinks[0];
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].getBoundingClientRect().top <= anchorY) {
+        picked = railLinks[i];
+      }
+    }
+    setActive(picked);
+  };
+
+  syncByScroll();
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(syncByScroll);
+      }
+    },
+    { passive: true }
+  );
+  window.addEventListener("resize", syncByScroll, { passive: true });
+  railLinks.forEach((link) => link.addEventListener("click", () => setActive(link)));
+}
+
 function initScrollHeader() {
   const topbar = dEl("siteTopbar");
   if (!topbar) return;
@@ -381,6 +430,7 @@ function initScrollHeader() {
 }
 
 initScrollHeader();
+initScrollspy();
 wireCopyButtons();
 wireTabs();
 initSandbox();
