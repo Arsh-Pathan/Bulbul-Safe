@@ -1,9 +1,8 @@
 FROM node:22-slim AS web-builder
+ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
 COPY web/ ./
-RUN npm run build
+RUN npm ci --no-audit --no-fund && npm run build && mv out /out && rm -rf /web/node_modules /web/.next /root/.npm
 
 FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /app
@@ -16,15 +15,18 @@ ENV CARGO_BUILD_JOBS=1
 ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 ENV CARGO_PROFILE_RELEASE_LTO=false
 ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-RUN cargo build --release --bin bulbul-safe --example drishtibook
+RUN cargo build --release --bin bulbul-safe --example drishtibook \
+    && mkdir -p /out-bin \
+    && cp target/release/bulbul-safe target/release/examples/drishtibook /out-bin/ \
+    && rm -rf target /usr/local/cargo/registry /usr/local/cargo/git
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --shell /usr/sbin/nologin appuser
 WORKDIR /app
-COPY --from=rust-builder /app/target/release/bulbul-safe /usr/local/bin/bulbul-safe
-COPY --from=rust-builder /app/target/release/examples/drishtibook /usr/local/bin/drishtibook
-COPY --from=web-builder --chown=appuser:appuser /web/out /app/static
+COPY --from=rust-builder /out-bin/bulbul-safe /usr/local/bin/bulbul-safe
+COPY --from=rust-builder /out-bin/drishtibook /usr/local/bin/drishtibook
+COPY --from=web-builder --chown=appuser:appuser /out /app/static
 COPY --chown=appuser:appuser audit-evidence.json /app/audit-evidence.json
 USER appuser
 ENV PORT=3000

@@ -1005,19 +1005,27 @@ export default function ReaderPage() {
                     role="alert"
                     className="rounded-2xl border border-[var(--err-line)] bg-[var(--err-soft)] p-5 text-sm text-[var(--err)]"
                   >
-                    <p className="font-semibold m-0">Request failed</p>
+                    <p className="font-semibold m-0">
+                      {!safeMode ? "Raw bulbul:v4-pro Error (bulbul-safe OFF)" : "Request failed"}
+                    </p>
                     <p className="mt-1 m-0 break-words">{error}</p>
                     {!safeMode && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSafeMode(true);
-                          narrate({ safe: true });
-                        }}
-                        className="btn-primary-pill mt-4 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
-                      >
-                        Re-run with bulbul-safe ON
-                      </button>
+                      <>
+                        <p className="mt-2 m-0 text-xs text-[var(--muted)]">
+                          Raw mode sent unsanitized text directly to{" "}
+                          <code className="font-mono-code">POST /text-to-speech</code> without chunking, concurrency limits, or loudness clamping.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSafeMode(true);
+                            narrate({ safe: true });
+                          }}
+                          className="btn-primary-pill mt-4 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                        >
+                          Re-run with bulbul-safe ON
+                        </button>
+                      </>
                     )}
                   </div>
                 )}
@@ -1279,7 +1287,35 @@ export default function ReaderPage() {
                     </button>
                   )}
                 </div>
-                {!narration ? (
+                {!narration && error ? (
+                  <div
+                    role="alert"
+                    className="mt-4 rounded-2xl border border-[var(--err-line)] bg-[var(--err-soft)] p-5 text-sm text-[var(--err)]"
+                  >
+                    <p className="font-semibold m-0">
+                      {!safeMode ? "Raw bulbul:v4-pro Error (bulbul-safe OFF)" : "Request failed"}
+                    </p>
+                    <p className="mt-1 m-0 break-words">{error}</p>
+                    {!safeMode && (
+                      <>
+                        <p className="mt-2 m-0 text-xs text-[var(--muted)]">
+                          Raw mode sent unsanitized text directly to{" "}
+                          <code className="font-mono-code">POST /text-to-speech</code> without chunking, concurrency limits, or loudness clamping.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSafeMode(true);
+                            narrate({ safe: true });
+                          }}
+                          className="btn-primary-pill mt-4 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                        >
+                          Re-run with bulbul-safe ON
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : !narration ? (
                   <p className="mt-3 text-sm text-[var(--muted)]">
                     Run narration first to inspect clipping metrics, repairs, retries, and Sarvam request IDs.
                   </p>
