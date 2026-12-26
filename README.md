@@ -1,11 +1,12 @@
-# `bulbul-safe`
+# `Bulbul Safe` (`bulbul-safe`)
 
 Unofficial reliability SDK, broadcast DSP stitcher, strict CLI, CI evaluation harness, and stdlib-only Python companion for Sarvam AI `bulbul:v4-pro` (and `bulbul:v4-flash`) text-to-speech.
 
-Includes [`DrishtiBook`](./examples/drishtibook/), a reference accessible textbook reader built on top of `bulbul-safe` across 5 Sarvam AI APIs.
+Ships with **5 runnable examples** tailored to real Sarvam hackathon use cases — from UPI/finance voice alerts and LLM voice-agent guards to `-16 LUFS` story mastering, multilingual routing, and [`DrishtiBook`](./examples/drishtibook/) (wiring **8 live Sarvam AI products** end-to-end).
 
-- **Live Demo & Docs Portal:** [`https://bulbul-safe.code-host.online/docs`](https://bulbul-safe.code-host.online/docs)
-- **DrishtiBook App:** [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
+- **Docs & 10-Probe Audit:** [`https://bulbul-safe.code-host.online/docs`](https://bulbul-safe.code-host.online/docs)
+- **Live Sanitizer & Chunker Sandbox:** [`https://bulbul-safe.code-host.online/sandbox`](https://bulbul-safe.code-host.online/sandbox)
+- **DrishtiBook Reference App:** [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
 - **Demo Video (1080p):** [`https://bulbul-safe.code-host.online/demo`](https://bulbul-safe.code-host.online/demo)
 
 ---
@@ -113,9 +114,21 @@ cargo run --bin bulbul-safe -- audit --out audit-evidence.json
 
 ---
 
-## Reference Demo: `DrishtiBook`
+## Examples Built on `bulbul-safe`
 
-[`examples/drishtibook/`](./examples/drishtibook/) is an accessible regional-language textbook reader built on top of `bulbul-safe` and Axum. It accepts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` files across 11 Indian languages + English, provides a live `bulbul-safe: ON / OFF` comparison toggle, and serves the interactive `/docs` sandbox and `/demo` walkthrough page.
+`bulbul-safe` is the core product. See [`examples/README.md`](./examples/README.md) for the full suite of 5 runnable examples:
+
+| Example | Use Case | Run Offline | Live Mode |
+|---|---|---|---|
+| `upi_finance_alerts` | UPI, banking, scam-shield & ledger alerts (`₹`, dates, OTPs, `RS232` safety) | `cargo run --example upi_finance_alerts` | `-- --live` |
+| `voice_agent_guard` | Voice agents & dev mentors (Markdown/code/injection stripping + `/stream`) | `cargo run --example voice_agent_guard` | `-- --live` |
+| `story_podcast_master` | Story/explainer narration (Indic grapheme chunking, Hann crossfade, `-16 LUFS`) | `cargo run --example story_podcast_master` | `-- --live` |
+| `multilingual_router` | 12-language routing (`as-IN -> bn-IN`), OPUS/stream clamps, 224-voice table | `cargo run --example multilingual_router` | Offline only |
+| [`drishtibook`](./examples/drishtibook/) | Full accessible textbook reader web app wiring **8 Sarvam products** (`bulbul:v4-pro`, `sarvam-prism`, Token Factory `embeddinggemma-2` RAG + v2 chat, `dictate-v1`, Document AI, `mayura:v1`/`sarvam-translate:v1`, `sarvam-105b-conversations`, `saaras:v3`) | `cargo run --example drishtibook` | Env or session key |
+
+### Reference Web App: `DrishtiBook`
+
+[`examples/drishtibook/`](./examples/drishtibook/) is an accessible regional-language textbook reader built on top of `bulbul-safe`, Axum, and a statically exported Next.js 15 frontend (`web/`). It accepts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` files across 11 Indian languages + English, provides a live `bulbul-safe: ON / OFF` comparison toggle, `sarvam-prism` Auto-Director, `dictate-v1` voice dictation, Token Factory `embeddinggemma-2` RAG Q&A, and serves `/docs`, `/sandbox`, and `/demo`.
 
 ```bash
 cargo run --example drishtibook
