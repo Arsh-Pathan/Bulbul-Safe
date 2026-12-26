@@ -10,9 +10,10 @@ import { useTheme } from "./ThemeContext";
 
 const NAV_ITEMS = [
   { href: "/", label: "Reader" },
-  { href: "/docs/", label: "Docs" },
+  { href: "/demos/", label: "Demos" },
   { href: "/sandbox/", label: "Sandbox" },
-  { href: "/demo/", label: "Demo" },
+  { href: "/docs/", label: "Docs" },
+  { href: "/demo/", label: "Video" },
 ];
 
 export function Topbar() {
@@ -56,8 +57,8 @@ export function Topbar() {
   }, []);
 
   const isRouteActive = (href: string) => {
-    if (href === "/") return pathname === "/";
-    return pathname.startsWith(href.replace(/\/$/, ""));
+    const norm = (p: string) => p.replace(/\/+$/, "") || "/";
+    return norm(pathname) === norm(href);
   };
 
   const hasKey = Boolean(apiKey) || envHasKey;

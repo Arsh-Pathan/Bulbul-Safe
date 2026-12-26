@@ -2,8 +2,9 @@
 
 Unofficial reliability SDK, broadcast DSP stitcher, strict CLI, CI evaluation harness, and stdlib-only Python companion for Sarvam AI `bulbul:v4-pro` (and `bulbul:v4-flash`) text-to-speech.
 
-Ships with **5 runnable examples** tailored to real Sarvam hackathon use cases — from UPI/finance voice alerts and LLM voice-agent guards to `-16 LUFS` story mastering, multilingual routing, and [`DrishtiBook`](./examples/drishtibook/) (wiring **8 live Sarvam AI products** end-to-end).
+Ships with **10 runnable examples** (8 Rust + 2 stdlib Python) tailored to real Sarvam hackathon use cases — from UPI/finance voice alerts, prescription reminders, and LLM voice-agent guards to CI eval gates, `sarvam-prism` auto-direction, `-16 LUFS` story mastering, multilingual routing, and [`DrishtiBook`](./examples/drishtibook/) (wiring **8 live Sarvam AI products** end-to-end).
 
+- **Interactive Demos Showcase:** [`https://bulbul-safe.code-host.online/demos`](https://bulbul-safe.code-host.online/demos)
 - **Docs & 10-Probe Audit:** [`https://bulbul-safe.code-host.online/docs`](https://bulbul-safe.code-host.online/docs)
 - **Live Sanitizer & Chunker Sandbox:** [`https://bulbul-safe.code-host.online/sandbox`](https://bulbul-safe.code-host.online/sandbox)
 - **DrishtiBook Reference App:** [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
@@ -116,15 +117,20 @@ cargo run --bin bulbul-safe -- audit --out audit-evidence.json
 
 ## Examples Built on `bulbul-safe`
 
-`bulbul-safe` is the core product. See [`examples/README.md`](./examples/README.md) for the full suite of 5 runnable examples:
+`bulbul-safe` is the core product. Try the interactive showcase at [`/demos`](https://bulbul-safe.code-host.online/demos) or see [`examples/README.md`](./examples/README.md) for all **10 runnable examples** (8 Rust + 2 stdlib Python):
 
-| Example | Use Case | Run Offline | Live Mode |
-|---|---|---|---|
-| `upi_finance_alerts` | UPI, banking, scam-shield & ledger alerts (`₹`, dates, OTPs, `RS232` safety) | `cargo run --example upi_finance_alerts` | `-- --live` |
-| `voice_agent_guard` | Voice agents & dev mentors (Markdown/code/injection stripping + `/stream`) | `cargo run --example voice_agent_guard` | `-- --live` |
-| `story_podcast_master` | Story/explainer narration (Indic grapheme chunking, Hann crossfade, `-16 LUFS`) | `cargo run --example story_podcast_master` | `-- --live` |
-| `multilingual_router` | 12-language routing (`as-IN -> bn-IN`), OPUS/stream clamps, 224-voice table | `cargo run --example multilingual_router` | Offline only |
-| [`drishtibook`](./examples/drishtibook/) | Full accessible textbook reader web app wiring **8 Sarvam products** (`bulbul:v4-pro`, `sarvam-prism`, Token Factory `embeddinggemma-2` RAG + v2 chat, `dictate-v1`, Document AI, `mayura:v1`/`sarvam-translate:v1`, `sarvam-105b-conversations`, `saaras:v3`) | `cargo run --example drishtibook` | Env or session key |
+| Example | Language | Use Case | Run Offline | Live Mode |
+|---|---|---|---|---|
+| `upi_finance_alerts` | Rust | UPI, banking, scam-shield & ledger alerts (`₹`, dates, OTPs, `RS232` safety) | `cargo run --example upi_finance_alerts` | `-- --live` |
+| `voice_agent_guard` | Rust | Voice agents & dev mentors (Markdown/code/injection stripping + `/stream`) | `cargo run --example voice_agent_guard` | `-- --live` |
+| `prescription_care_voice` | Rust | Health & elder-care reminders (`Dr.`, `mg/dl`, Hindi `<whisper>`, lab URLs) | `cargo run --example prescription_care_voice` | `-- --live` |
+| `story_podcast_master` | Rust | Story/explainer narration (Indic grapheme chunking, Hann crossfade, `-16 LUFS`) | `cargo run --example story_podcast_master` | `-- --live` |
+| `multilingual_router` | Rust | 12-language routing (`as-IN -> bn-IN`), OPUS/stream clamps, 224-voice table | `cargo run --example multilingual_router` | Offline only |
+| `ci_eval_gate` | Rust | CI audio QA gate: WER/CER, Z-score anomaly, loop detection & JUnit XML | `cargo run --example ci_eval_gate` | Offline only |
+| `prism_director_pipeline` | Rust | Multi-product pipeline: `sarvam-prism` -> `bulbul-safe` -> `bulbul:v4-pro` | `cargo run --example prism_director_pipeline` | `-- --live` |
+| [`drishtibook`](./examples/drishtibook/) | Rust + Next.js | Full accessible textbook reader web app wiring **8 Sarvam products** (`bulbul:v4-pro`, `sarvam-prism`, Token Factory `embeddinggemma-2` RAG + v2 chat, `dictate-v1`, Document AI, `mayura:v1`/`sarvam-translate:v1`, `sarvam-105b-conversations`, `saaras:v3`) | `cargo run --example drishtibook` | Env or session key |
+| `voice_agent_quickstart.py` | Python | Stdlib-only voice-agent guard, WER/CER, duration anomaly & `/stream` MP3 | `python sdk/python/examples/voice_agent_quickstart.py` | `--live` |
+| `batch_upi_alerts.py` | Python | Stdlib-only UPI/OTP/date normalizer & `as-IN -> bn-IN` / OPUS guards | `python sdk/python/examples/batch_upi_alerts.py` | `--live` |
 
 ### Reference Web App: `DrishtiBook`
 
