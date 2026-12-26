@@ -286,23 +286,29 @@ fn extract_json_object(raw: &str) -> Option<String> {
     (end >= start).then(|| raw[start..=end].to_string())
 }
 
-async fn serve_static_html(
+async fn serve_route_html(
     st: &AppState,
-    filename: &str,
+    route: &str,
 ) -> Result<Html<String>, (StatusCode, String)> {
-    let path = st.static_dir.join(filename);
+    let nested = st.static_dir.join(route).join("index.html");
+    let flat = st.static_dir.join(format!("{route}.html"));
+    let path = if nested.is_file() { nested } else { flat };
     tokio::fs::read_to_string(&path)
         .await
         .map(Html)
-        .map_err(|_| (StatusCode::NOT_FOUND, format!("{filename} not found")))
+        .map_err(|_| (StatusCode::NOT_FOUND, format!("{route} page not found")))
 }
 
 async fn docs_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
-    serve_static_html(&st, "docs.html").await
+    serve_route_html(&st, "docs").await
+}
+
+async fn sandbox_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
+    serve_route_html(&st, "sandbox").await
 }
 
 async fn demo_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
-    serve_static_html(&st, "demo.html").await
+    serve_route_html(&st, "demo").await
 }
 
 async fn health(State(st): State<AppState>) -> Json<HealthResp> {
@@ -923,6 +929,14 @@ async fn main() {
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .or_else(|| {
+            let next_out = PathBuf::from("web/out");
+            next_out.is_dir().then_some(next_out)
+        })
+        .or_else(|| {
+            let manifest_out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web/out");
+            manifest_out.is_dir().then_some(manifest_out)
+        })
+        .or_else(|| {
             let local = PathBuf::from("examples/drishtibook/static");
             local.is_dir().then_some(local)
         })
@@ -963,6 +977,8 @@ async fn main() {
     let app = Router::new()
         .route("/docs", get(docs_page))
         .route("/docs/", get(docs_page))
+        .route("/sandbox", get(sandbox_page))
+        .route("/sandbox/", get(sandbox_page))
         .route("/demo", get(demo_page))
         .route("/demo/", get(demo_page))
         .route("/api/health", get(health))
@@ -983,9 +999,10 @@ async fn main() {
         "\n  DrishtiBook (demo built on bulbul-safe v{})",
         env!("CARGO_PKG_VERSION")
     );
-    println!("  App:  http://{addr}/");
-    println!("  Docs: http://{addr}/docs");
-    println!("  Demo: http://{addr}/demo");
+    println!("  App:     http://{addr}/");
+    println!("  Docs:    http://{addr}/docs");
+    println!("  Sandbox: http://{addr}/sandbox");
+    println!("  Demo:    http://{addr}/demo");
     println!(
         "  SARVAM_API_KEY: {}\n",
         if default_api_key.is_empty() {

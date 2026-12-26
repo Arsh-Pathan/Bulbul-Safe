@@ -1,4 +1,11 @@
-FROM rust:1-slim-bookworm AS builder
+FROM node:22-slim AS web-builder
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
@@ -15,9 +22,9 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --shell /usr/sbin/nologin appuser
 WORKDIR /app
-COPY --from=builder /app/target/release/bulbul-safe /usr/local/bin/bulbul-safe
-COPY --from=builder /app/target/release/examples/drishtibook /usr/local/bin/drishtibook
-COPY --chown=appuser:appuser examples/drishtibook/static /app/static
+COPY --from=rust-builder /app/target/release/bulbul-safe /usr/local/bin/bulbul-safe
+COPY --from=rust-builder /app/target/release/examples/drishtibook /usr/local/bin/drishtibook
+COPY --from=web-builder --chown=appuser:appuser /web/out /app/static
 COPY --chown=appuser:appuser audit-evidence.json /app/audit-evidence.json
 USER appuser
 ENV PORT=3000

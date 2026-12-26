@@ -1,0 +1,10 @@
+target/
+web/node_modules/
+web/.next/
+web/out/
+.git/
+.env
+*.wav
+*.mp3
+*.mp4
+demo url.txt

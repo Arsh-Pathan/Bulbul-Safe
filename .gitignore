@@ -9,3 +9,6 @@ IDEAS_SHORTLIST.md
 pro-speakers-raw.txt
 __pycache__/
 *.pyc
+web/node_modules/
+web/.next/
+web/out/
