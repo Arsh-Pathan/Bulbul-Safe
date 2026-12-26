@@ -519,12 +519,12 @@ class SpeakResult:
     circuit_state: str = "closed"
 
 
-def _push_event(events: List[SanitizeEvent], rule_id: str, sample: str) -> None:
+def _push_event(events: List[SanitizeEvent], rule_id: str, sample: str, count: int = 1) -> None:
     for ev in events:
         if ev.rule_id == rule_id:
-            ev.count += 1
+            ev.count += count
             return
-    events.append(SanitizeEvent(rule_id=rule_id, count=1, sample=sample))
+    events.append(SanitizeEvent(rule_id=rule_id, count=count, sample=sample))
 
 
 def number_to_indian_words(n: int) -> str:
@@ -598,11 +598,12 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
         _push_event(events, "indic_danda_pipe", "| -> ।")
 
     def _url_sub(m: re.Match[str]) -> str:
-        raw_host = m.group(1)
-        host_trimmed = raw_host.rstrip(".")
-        trailing = raw_host[len(host_trimmed) :]
-        _push_event(events, "normalize_url", m.group(0))
-        return host_trimmed.replace(".", " dot ") + trailing
+        full = m.group(0)
+        trimmed_full = full.rstrip(".,;:!?")
+        trailing = full[len(trimmed_full) :]
+        host = m.group(1).rstrip(".").replace(".", " dot ")
+        _push_event(events, "normalize_url", trimmed_full)
+        return host + trailing
 
     out = _URL_RE.sub(_url_sub, out)
 
@@ -906,7 +907,7 @@ def sanitize_for_bulbul(
     if normalize_indic:
         text, norm_events = normalize_indic_text(text)
         for ev in norm_events:
-            _push_event(events, ev.rule_id, ev.sample)
+            _push_event(events, ev.rule_id, ev.sample, ev.count)
 
     if normalize_textbook:
         before = text
@@ -923,6 +924,7 @@ def sanitize_for_bulbul(
             _push_event(events, "normalize_stem_symbols", "STEM symbols")
 
     text = _SPACES_RE.sub(" ", text)
+    text = re.sub(r" +([.,;:!?।])", r"\1", text)
     text = "\n".join(line.strip() for line in text.splitlines())
     text = _NEWLINES_RE.sub("\n\n", text).strip()
     repairs = [f"{e.rule_id} ({e.count}x: {e.sample})" for e in events]

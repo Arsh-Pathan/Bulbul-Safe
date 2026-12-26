@@ -494,6 +494,12 @@ export default function ReaderPage() {
       });
       const data = await parseJsonSafe<NarrateResponse>(res);
       if (!data.ok || !data.audio_base64) {
+        if (masterUrl) URL.revokeObjectURL(masterUrl);
+        chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
+        setNarration(null);
+        setMasterUrl(null);
+        setChunks([]);
+        setChunkIdx(0);
         setError(data.error || "Synthesis failed.");
         setStatus("");
         return;
@@ -512,6 +518,12 @@ export default function ReaderPage() {
       setLastTarget("master");
       setStatus(`Ready in ${data.total_ms} ms`);
     } catch (err) {
+      if (masterUrl) URL.revokeObjectURL(masterUrl);
+      chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
+      setNarration(null);
+      setMasterUrl(null);
+      setChunks([]);
+      setChunkIdx(0);
       setError((err as Error).message);
       setStatus("");
     } finally {
@@ -757,6 +769,7 @@ export default function ReaderPage() {
   const charCount = Array.from(text).length;
   const activeChunk = chunks[chunkIdx];
   const rawClipped = narration?.clipping?.raw_clipped_samples ?? narration?.clipping?.clipped_samples ?? 0;
+  const postClipped = narration?.clipping?.clipped_samples ?? 0;
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
@@ -892,12 +905,24 @@ export default function ReaderPage() {
                         type="button"
                         aria-pressed={active}
                         onClick={() => {
+                          if (masterUrl) URL.revokeObjectURL(masterUrl);
+                          chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
+                          if (doubtAnswer?.url) URL.revokeObjectURL(doubtAnswer.url);
                           setText(s.text);
                           setSourceLang(s.lang);
                           setTargetLang(s.targetLang);
                           setStyle(s.style);
                           setVoiceQuery("");
                           setActiveSample(s.label);
+                          setPrismNote(null);
+                          setError("");
+                          setNarration(null);
+                          setMasterUrl(null);
+                          setChunks([]);
+                          setChunkIdx(0);
+                          setStudyAid(null);
+                          setDoubtAnswer(null);
+                          setStatus("");
                         }}
                         className={`rounded-full px-3 py-1 text-xs font-medium border cursor-pointer transition-colors ${
                           active
@@ -1232,13 +1257,17 @@ export default function ReaderPage() {
                           className={`rounded-full px-2.5 py-0.5 font-mono-code text-[11px] font-medium border ${
                             narration.bulbul_safe === false
                               ? "bg-[var(--err-soft)] border-[var(--err-line)] text-[var(--err)]"
-                              : rawClipped > 0
+                              : postClipped > 0
                                 ? "bg-[var(--saffron-soft)] border-[var(--saffron-line)] text-[var(--saffron)]"
                                 : "bg-[var(--sage-soft)] border-[var(--sage-line)] text-[var(--sage)]"
                           }`}
                         >
                           {narration.clipping
-                            ? `${narration.clipping.duration_sec}s · clipped ${rawClipped}`
+                            ? narration.bulbul_safe === false
+                              ? `${narration.clipping.duration_sec}s · clipped ${postClipped}`
+                              : rawClipped > 0
+                                ? `${narration.clipping.duration_sec}s · ${postClipped} clipped · fixed ${rawClipped} raw`
+                                : `${narration.clipping.duration_sec}s · ${postClipped} clipped`
                             : `${narration.total_ms} ms`}
                         </span>
                       </div>

@@ -143,17 +143,26 @@ pub struct SanitizedText {
     pub has_speakable_text: bool,
 }
 
-fn push_event(events: &mut Vec<SanitizeEvent>, rule_id: &str, sample: impl Into<String>) {
+fn push_event_count(
+    events: &mut Vec<SanitizeEvent>,
+    rule_id: &str,
+    sample: impl Into<String>,
+    count: usize,
+) {
     let s = sample.into();
     if let Some(ev) = events.iter_mut().find(|e| e.rule_id == rule_id) {
-        ev.count += 1;
+        ev.count += count;
     } else {
         events.push(SanitizeEvent {
             rule_id: rule_id.to_string(),
-            count: 1,
+            count,
             sample: s,
         });
     }
+}
+
+fn push_event(events: &mut Vec<SanitizeEvent>, rule_id: &str, sample: impl Into<String>) {
+    push_event_count(events, rule_id, sample, 1);
 }
 
 fn map_emotion_alias(token: &str) -> Option<&'static str> {
@@ -454,6 +463,10 @@ fn attrs_look_like_html(attrs: &str) -> bool {
 fn re_spaces() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"[ \t]+").unwrap())
+}
+fn re_space_before_punct() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r" +([.,;:!?।])").unwrap())
 }
 fn re_newlines() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -772,7 +785,7 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
         if norm.text != text {
             text = norm.text;
             for ev in norm.events {
-                push_event(&mut events, &ev.rule_id, ev.sample);
+                push_event_count(&mut events, &ev.rule_id, ev.sample, ev.count);
             }
         }
     }
@@ -816,8 +829,11 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
         }
     }
 
-    // 11. Collapse whitespace while preserving paragraph structure
+    // 11. Collapse whitespace while preserving paragraph structure and removing stray spaces before punctuation
     text = re_spaces().replace_all(&text, " ").into_owned();
+    text = re_space_before_punct()
+        .replace_all(&text, "$1")
+        .into_owned();
     text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
     text = re_newlines().replace_all(&text, "\n\n").into_owned();
     text = text.trim().to_string();
@@ -936,5 +952,16 @@ mod tests {
 
         let math = sanitize_for_bulbul("if x<b and y=1> ok", &SanitizeOptions::default());
         assert!(math.text.contains("x<b and y=1>"), "{}", math.text);
+
+        let abbrev = sanitize_for_bulbul("Dr. Mehta 112 mg/dl", &SanitizeOptions::default());
+        let ev = abbrev
+            .events
+            .iter()
+            .find(|e| e.rule_id == "expand_abbreviation")
+            .expect("expand_abbreviation event missing");
+        assert_eq!(ev.count, 2, "{:?}", abbrev.events);
+
+        let deg = sanitize_for_bulbul("Water boils at 100&deg;C.", &SanitizeOptions::default());
+        assert_eq!(deg.text, "Water boils at 100 degrees Celsius.");
     }
 }

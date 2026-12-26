@@ -26,6 +26,11 @@ const PRESETS = [
     maxChars: 180,
     text: "जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें किसी तबले की ताल की तरह बज रही थीं। डिब्बे की मद्धम पीली रोशनी में दादाजी ने अपना पुराना पीतल का रेडियो खोला और धीरे से वॉल्यूम घुमाया। बाहर काली पहाड़ियों के बीच जब बिजली चमकी, तो गीली मिट्टी की सोंधी खुशबू पूरे डिब्बे में फैल गई। उसी पल उन्होंने कहा, असली कहानियाँ किताबों के पन्नों से नहीं, सफ़र की खामोशी से जन्म लेती हैं।",
   },
+  {
+    label: "Emotion Split",
+    maxChars: 120,
+    text: "<whisper>Quietly walk past the old station gate before midnight. Listen closely for the distant Konkan express whistle in the fog.</whisper> Then open the lantern door.",
+  },
 ];
 
 export default function SandboxPage() {
@@ -155,6 +160,7 @@ export default function SandboxPage() {
               <option value={440}>440 (v4-pro)</option>
               <option value={2450}>2450 (v4-flash)</option>
               <option value={180}>180 (split)</option>
+              <option value={120}>120 (tight)</option>
             </select>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={normalizeIndic} onChange={(e) => setNormalizeIndic(e.target.checked)} />
@@ -164,9 +170,12 @@ export default function SandboxPage() {
               <input type="checkbox" checked={normalizeTextbook} onChange={(e) => setNormalizeTextbook(e.target.checked)} />
               STEM
             </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <label
+              className="inline-flex items-center gap-1.5 cursor-pointer"
+              title="Carry active <whisper>/<happy> tags across chunk boundaries when split"
+            >
               <input type="checkbox" checked={carryEmotion} onChange={(e) => setCarryEmotion(e.target.checked)} />
-              Emotion
+              Carry emotion
             </label>
           </div>
         </div>

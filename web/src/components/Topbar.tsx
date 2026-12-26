@@ -56,6 +56,10 @@ export function Topbar() {
     };
   }, []);
 
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
   const isRouteActive = (href: string) => {
     const norm = (p: string) => p.replace(/\/+$/, "") || "/";
     return norm(pathname) === norm(href);
@@ -65,7 +69,7 @@ export function Topbar() {
 
   return (
     <header
-      className={`sticky top-0 z-40 transition-colors duration-200 ${
+      className={`sticky top-0 z-50 transition-colors duration-200 ${
         scrolled
           ? "bg-[var(--bg)]/90 backdrop-blur-md border-b border-[var(--border)]"
           : "bg-transparent border-b border-transparent"
@@ -131,7 +135,7 @@ export function Topbar() {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 4, scale: 0.98 }}
                   transition={{ duration: 0.14 }}
-                  className="studio-card absolute right-0 top-[calc(100%+8px)] w-56 rounded-2xl p-3.5 flex flex-col gap-2.5 z-50"
+                  className="studio-card absolute right-0 top-[calc(100%+8px)] w-56 rounded-2xl bg-[var(--surface)] [body.high-contrast_&]:bg-black p-3.5 shadow-xl flex flex-col gap-2.5 z-50"
                 >
                   <button
                     type="button"
@@ -170,20 +174,22 @@ export function Topbar() {
                   >
                     High Contrast (H)
                   </button>
-                  <div className="border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted)] flex flex-col gap-1">
-                    <div className="flex justify-between">
-                      <span>Play / Pause</span>
-                      <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">Space</kbd>
+                  {isRouteActive("/") && (
+                    <div className="border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted)] flex flex-col gap-1">
+                      <div className="flex justify-between">
+                        <span>Play / Pause</span>
+                        <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">Space</kbd>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Prev / Next</span>
+                        <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">J / L</kbd>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Voice Doubt</span>
+                        <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">M</kbd>
+                      </div>
                     </div>
-                    <div className="flex justify-between">
-                      <span>Prev / Next</span>
-                      <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">J / L</kbd>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Voice Doubt</span>
-                      <kbd className="font-mono-code rounded border border-[var(--border)] px-1 text-[10px]">M</kbd>
-                    </div>
-                  </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

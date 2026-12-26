@@ -279,14 +279,14 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
         text = out_chars;
     }
 
-    // URLs -> host-only spoken summary (preserve sentence-final period)
+    // URLs -> host-only spoken summary (preserve trailing sentence punctuation from full match)
     text = re_url()
         .replace_all(&text, |caps: &regex::Captures| {
-            let raw_host = &caps[1];
-            let host_trimmed = raw_host.trim_end_matches('.');
-            let trailing = &raw_host[host_trimmed.len()..];
-            let host = host_trimmed.replace('.', " dot ");
-            push_event(&mut events, "normalize_url", caps[0].to_string());
+            let full = &caps[0];
+            let trimmed_full = full.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let trailing = &full[trimmed_full.len()..];
+            let host = caps[1].trim_end_matches('.').replace('.', " dot ");
+            push_event(&mut events, "normalize_url", trimmed_full.to_string());
             format!("{host}{trailing}")
         })
         .into_owned();
@@ -527,5 +527,14 @@ mod tests {
             normalize_indic_text("Visit https://sarvam.ai. Now? Or https://sarvam.ai?a=1&b=2");
         assert!(url.text.contains("sarvam dot ai. Now?"), "{}", url.text);
         assert!(!url.text.contains("?a=1"), "{}", url.text);
+
+        let url_q = normalize_indic_text("via https://upi.example.com/tx?id=99. OTP is 482910.");
+        assert!(
+            url_q
+                .text
+                .contains("upi dot example dot com. OTP 4 8 2 9 1 0."),
+            "{}",
+            url_q.text
+        );
     }
 }

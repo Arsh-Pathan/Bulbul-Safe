@@ -109,6 +109,17 @@ class TestBulbulSafeParity(unittest.TestCase):
         self.assertIn("₹100.505", bs.normalize_indic_text("₹100.505")[0])
         self.assertIn("31/02/2026", bs.normalize_indic_text("31/02/2026")[0])
         self.assertIn("sarvam dot ai. Now?", bs.normalize_indic_text("Visit https://sarvam.ai. Now?")[0])
+        self.assertIn(
+            "upi dot example dot com. OTP 4 8 2 9 1 0.",
+            bs.normalize_indic_text("via https://upi.example.com/tx?id=99. OTP is 482910.")[0],
+        )
+        abbrev = bs.sanitize_for_bulbul("Dr. Mehta 112 mg/dl")
+        abbrev_ev = next(e for e in abbrev.events if e.rule_id == "expand_abbreviation")
+        self.assertEqual(abbrev_ev.count, 2)
+        self.assertEqual(
+            bs.sanitize_for_bulbul("Water boils at 100&deg;C.").text,
+            "Water boils at 100 degrees Celsius.",
+        )
 
         # Oversized unknown angle token + Indic grapheme safety + empty close tag
         huge_tok = "<" + ("a" * 600) + ">"

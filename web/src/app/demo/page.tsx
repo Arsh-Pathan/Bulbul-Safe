@@ -19,6 +19,7 @@ const CHAPTERS = [
 export default function DemoPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(0);
+  const [videoError, setVideoError] = useState(false);
 
   const seek = (sec: number) => {
     setActive(sec);
@@ -56,12 +57,20 @@ export default function DemoPage() {
             controls
             playsInline
             preload="metadata"
+            onError={() => setVideoError(true)}
             className="block aspect-video w-full bg-[#0d0f18]"
           >
             <source src={VIDEO_URL} type="video/mp4" />
-            Your browser cannot play inline MP4 video.{" "}
-            <a href={VIDEO_URL}>Download the MP4 directly</a>.
+            Your browser cannot play inline MP4 video.
           </video>
+          {videoError && (
+            <div
+              role="alert"
+              className="border-t border-[#26293d] bg-[#161926] px-5 py-3 text-center text-xs text-slate-200"
+            >
+              Video stream failed to load. Use the MP4 button below to open or download it directly.
+            </div>
+          )}
         </div>
 
         {/* Calm chapter strip + download */}

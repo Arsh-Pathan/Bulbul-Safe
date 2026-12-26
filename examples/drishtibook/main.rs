@@ -326,6 +326,10 @@ async fn docs_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCo
     serve_route_html(&st, "docs").await
 }
 
+async fn demos_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
+    serve_route_html(&st, "demos").await
+}
+
 async fn sandbox_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCode, String)> {
     serve_route_html(&st, "sandbox").await
 }
@@ -549,7 +553,7 @@ async fn narrate(
             .speaker
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "shubh_en_audiobook".to_string());
+            .unwrap_or_else(|| recommended_reader(&req.target_lang).to_string());
 
         let raw_res = st
             .raw_http
@@ -1143,6 +1147,8 @@ async fn main() {
     let app = Router::new()
         .route("/docs", get(docs_page))
         .route("/docs/", get(docs_page))
+        .route("/demos", get(demos_page))
+        .route("/demos/", get(demos_page))
         .route("/sandbox", get(sandbox_page))
         .route("/sandbox/", get(sandbox_page))
         .route("/demo", get(demo_page))
@@ -1168,6 +1174,7 @@ async fn main() {
         env!("CARGO_PKG_VERSION")
     );
     println!("  App:     http://{addr}/");
+    println!("  Demos:   http://{addr}/demos");
     println!("  Docs:    http://{addr}/docs");
     println!("  Sandbox: http://{addr}/sandbox");
     println!("  Demo:    http://{addr}/demo");

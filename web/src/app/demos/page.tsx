@@ -7,6 +7,8 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Play,
+  RotateCcw,
   ShieldCheck,
   ShieldOff,
   Sparkles,
@@ -26,6 +28,7 @@ interface DemoScenario {
   title: string;
   summary: string;
   lang: string;
+  speaker: string;
   loudness: number;
   maxChars: number;
   command: string;
@@ -40,6 +43,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "UPI & Finance Alerts",
     summary: "Expands INR lakh/crore, dates, OTP digits & URLs while leaving RS232 untouched.",
     lang: "en-IN",
+    speaker: "shubh_en_audiobook",
     loudness: 1.0,
     maxChars: 440,
     command: "cargo run --example upi_finance_alerts",
@@ -53,6 +57,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "Voice Agent & Dev Mentor",
     summary: "Strips Markdown, code fences & escaped tag injections while keeping math intact.",
     lang: "en-IN",
+    speaker: "dev_en_conversational",
     loudness: 1.0,
     maxChars: 180,
     command: "cargo run --example voice_agent_guard",
@@ -66,6 +71,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "Health & Elder Care",
     summary: "Handles clinic abbreviations, dosages, HTML tags, follow-up dates & gentle tone.",
     lang: "en-IN",
+    speaker: "dev_en_conversational",
     loudness: 1.0,
     maxChars: 440,
     command: "cargo run --example prescription_care_voice",
@@ -79,6 +85,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "Story & Podcast Master",
     summary: "Indic grapheme-safe danda chunking, emotion carry & -16 LUFS Hann crossfade.",
     lang: "hi-IN",
+    speaker: "shruti_hi_edtech",
     loudness: 1.0,
     maxChars: 140,
     command: "cargo run --example story_podcast_master",
@@ -92,6 +99,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "Assamese & Loudness Guard",
     summary: "Raw as-IN fails HTTP 400. Guarded mode routes via bn-IN and clamps loudness 2.5 to 1.5.",
     lang: "as-IN",
+    speaker: "kangkana_as_conversational",
     loudness: 2.5,
     maxChars: 440,
     command: "cargo run --example multilingual_router",
@@ -105,6 +113,7 @@ const SCENARIOS: DemoScenario[] = [
     title: "Textbook OCR & STEM",
     summary: "Turns HTML exam notes, degree signs & formulas into natural spoken narration.",
     lang: "en-IN",
+    speaker: "aparna_en_edtech",
     loudness: 1.0,
     maxChars: 440,
     command: "cargo run --example drishtibook",
@@ -125,6 +134,7 @@ interface PrismAnalysis {
 export default function DemosPage() {
   const { authHeaders } = useTheme();
   const [activeId, setActiveId] = useState(SCENARIOS[0].id);
+  const [draftInput, setDraftInput] = useState(SCENARIOS[0].input);
   const [sandbox, setSandbox] = useState<SandboxResponse | null>(null);
   const [sandboxError, setSandboxError] = useState("");
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -145,65 +155,106 @@ export default function DemosPage() {
 
   const rawUrlRef = useRef<string | null>(null);
   const safeUrlRef = useRef<string | null>(null);
+  const prismAbortRef = useRef<AbortController | null>(null);
+  const rawAbortRef = useRef<AbortController | null>(null);
+  const safeAbortRef = useRef<AbortController | null>(null);
 
   const scenario = SCENARIOS.find((s) => s.id === activeId) || SCENARIOS[0];
+  const isEdited = draftInput !== scenario.input;
 
-  useEffect(() => {
-    return () => {
-      if (rawUrlRef.current) URL.revokeObjectURL(rawUrlRef.current);
-      if (safeUrlRef.current) URL.revokeObjectURL(safeUrlRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
-    setPrism(null);
-    setPrismError("");
-    setRawRes(null);
-    setRawError("");
-    setSafeRes(null);
-    setSafeError("");
+  const revokeRaw = () => {
     if (rawUrlRef.current) {
       URL.revokeObjectURL(rawUrlRef.current);
       rawUrlRef.current = null;
       setRawUrl(null);
     }
+  };
+
+  const revokeSafe = () => {
     if (safeUrlRef.current) {
       URL.revokeObjectURL(safeUrlRef.current);
       safeUrlRef.current = null;
       setSafeUrl(null);
     }
+  };
 
+  const abortAllRequests = () => {
+    prismAbortRef.current?.abort();
+    prismAbortRef.current = null;
+    rawAbortRef.current?.abort();
+    rawAbortRef.current = null;
+    safeAbortRef.current?.abort();
+    safeAbortRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      abortAllRequests();
+      if (rawUrlRef.current) URL.revokeObjectURL(rawUrlRef.current);
+      if (safeUrlRef.current) URL.revokeObjectURL(safeUrlRef.current);
+    };
+  }, []);
+
+  // Reset input and in-flight / stale results whenever the scenario changes.
+  useEffect(() => {
+    abortAllRequests();
+    setDraftInput(scenario.input);
+    setPrismLoading(false);
+    setPrism(null);
+    setPrismError("");
+    setRawLoading(false);
+    setRawRes(null);
+    setRawError("");
+    setSafeLoading(false);
+    setSafeRes(null);
+    setSafeError("");
+    revokeRaw();
+    revokeSafe();
+  }, [scenario.id, scenario.input]);
+
+  // Run Rust /api/sandbox debounced whenever draftInput or scenario config changes.
+  useEffect(() => {
+    if (!draftInput.trim()) {
+      setSandbox(null);
+      setSandboxError("Enter text to inspect sanitizer and chunker output.");
+      return;
+    }
     const controller = new AbortController();
-    fetch("/api/sandbox", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: scenario.input,
-        max_chars: scenario.maxChars,
-        normalize_indic: true,
-        normalize_textbook: true,
-        carry_emotion: true,
-      }),
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        const json = await parseJsonSafe<SandboxResponse>(res);
-        if (controller.signal.aborted) return;
-        if (!res.ok || !json.ok) {
-          setSandboxError(json.error || `HTTP ${res.status}`);
-          return;
-        }
-        setSandboxError("");
-        setSandbox(json);
+    const timer = setTimeout(() => {
+      fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: draftInput,
+          max_chars: scenario.maxChars,
+          normalize_indic: true,
+          normalize_textbook: true,
+          carry_emotion: true,
+        }),
+        signal: controller.signal,
       })
-      .catch((err) => {
-        if ((err as Error).name !== "AbortError") {
-          setSandboxError((err as Error).message);
-        }
-      });
+        .then(async (res) => {
+          const json = await parseJsonSafe<SandboxResponse>(res);
+          if (controller.signal.aborted) return;
+          if (!res.ok || !json.ok) {
+            setSandboxError(json.error || `HTTP ${res.status}`);
+            return;
+          }
+          setSandboxError("");
+          setSandbox(json);
+        })
+        .catch((err) => {
+          if ((err as Error).name !== "AbortError") {
+            setSandboxError((err as Error).message);
+          }
+        });
+    }, 140);
 
-    return () => controller.abort();
-  }, [scenario]);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [draftInput, scenario.maxChars]);
 
   const copyCommand = async () => {
     try {
@@ -216,6 +267,10 @@ export default function DemosPage() {
   };
 
   const runPrism = async () => {
+    prismAbortRef.current?.abort();
+    const controller = new AbortController();
+    prismAbortRef.current = controller;
+
     setPrismLoading(true);
     setPrismError("");
     try {
@@ -223,44 +278,65 @@ export default function DemosPage() {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
-          text: scenario.input,
+          text: draftInput,
           language_code: scenario.lang,
         }),
+        signal: controller.signal,
       });
       const json = await parseJsonSafe<{
         ok: boolean;
         error?: string;
         analysis?: PrismAnalysis;
       }>(res);
+      if (controller.signal.aborted) return;
       if (!res.ok || !json.ok || !json.analysis) {
+        setPrism(null);
         setPrismError(json.error || `HTTP ${res.status}`);
         return;
       }
       setPrism(json.analysis);
     } catch (err) {
-      setPrismError((err as Error).message);
+      if ((err as Error).name !== "AbortError") {
+        setPrism(null);
+        setPrismError((err as Error).message);
+      }
     } finally {
-      setPrismLoading(false);
+      if (prismAbortRef.current === controller) {
+        prismAbortRef.current = null;
+        setPrismLoading(false);
+      }
     }
   };
 
   const runNarrate = async (bulbulSafe: boolean) => {
+    const abortRef = bulbulSafe ? safeAbortRef : rawAbortRef;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     if (bulbulSafe) {
       setSafeLoading(true);
       setSafeError("");
+      setSafeRes(null);
+      revokeSafe();
     } else {
       setRawLoading(true);
       setRawError("");
+      setRawRes(null);
+      revokeRaw();
     }
+
+    const activeSpeaker = prism?.recommended_speaker || scenario.speaker;
+
     try {
       const res = await fetch("/api/narrate", {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
-          text: scenario.input,
+          text: draftInput,
           source_lang: scenario.lang,
           target_lang: scenario.lang,
-          speaker: bulbulSafe ? prism?.recommended_speaker || null : null,
+          speaker: activeSpeaker,
           pace: 1.0,
           loudness: scenario.loudness,
           translate: false,
@@ -268,8 +344,10 @@ export default function DemosPage() {
           translation_style: "formal",
           bulbul_safe: bulbulSafe,
         }),
+        signal: controller.signal,
       });
       const json = await parseJsonSafe<NarrateResponse>(res);
+      if (controller.signal.aborted) return;
       if (!res.ok || !json.ok || !json.audio_base64) {
         const msg = json.error || `HTTP ${res.status}`;
         if (bulbulSafe) setSafeError(msg);
@@ -292,25 +370,36 @@ export default function DemosPage() {
         setRawRes(json);
       }
     } catch (err) {
-      const msg = (err as Error).message;
-      if (bulbulSafe) setSafeError(msg);
-      else setRawError(msg);
+      if ((err as Error).name !== "AbortError") {
+        const msg = (err as Error).message;
+        if (bulbulSafe) setSafeError(msg);
+        else setRawError(msg);
+      }
     } finally {
-      if (bulbulSafe) setSafeLoading(false);
-      else setRawLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        if (bulbulSafe) setSafeLoading(false);
+        else setRawLoading(false);
+      }
     }
+  };
+
+  const runBoth = () => {
+    void runNarrate(false);
+    void runNarrate(true);
   };
 
   const san = sandbox?.sanitized;
   const chunks = sandbox?.chunks || [];
-  const safeClipped =
-    safeRes?.clipping?.raw_clipped_samples ??
-    safeRes?.clipping?.clipped_samples ??
-    0;
-  const rawClipped =
-    rawRes?.clipping?.raw_clipped_samples ??
-    rawRes?.clipping?.clipped_samples ??
-    0;
+  const rawPostClipped = rawRes?.clipping?.clipped_samples ?? 0;
+  const safePostClipped = safeRes?.clipping?.clipped_samples ?? 0;
+  const safeRawClipped = safeRes?.clipping?.raw_clipped_samples ?? 0;
+  const rawDur = rawRes?.clipping?.duration_sec ?? 0;
+  const safeDur = safeRes?.clipping?.duration_sec ?? 0;
+  const speedupRatio =
+    rawDur > 0 && safeDur > 0 && rawDur > safeDur * 1.15
+      ? (rawDur / safeDur).toFixed(1)
+      : null;
 
   return (
     <div className="mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6 sm:pt-10">
@@ -325,7 +414,12 @@ export default function DemosPage() {
           Built on Bulbul Safe
         </h1>
         <p className="mt-2.5 max-w-2xl text-sm sm:text-[0.96rem] text-[var(--muted)]">
-          Compare raw <code className="font-mono-code text-xs text-[var(--indigo)]">bulbul:v4-pro</code> against guarded synthesis across 6 real Indian-language workloads — plus 10 runnable Rust &amp; Python examples in the repo.
+          Compare raw{" "}
+          <code className="font-mono-code text-xs text-[var(--indigo)]">
+            bulbul:v4-pro
+          </code>{" "}
+          against guarded synthesis across 6 real Indian-language workloads —
+          plus 10 runnable Rust &amp; Python examples in the repo.
         </p>
       </motion.div>
 
@@ -384,10 +478,13 @@ export default function DemosPage() {
         className="studio-card mt-6 overflow-hidden rounded-3xl"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-muted)]/60 px-5 py-3.5 sm:px-7">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <SparkleMark className="h-3 w-3 text-[var(--saffron)]" />
             <span className="text-sm font-semibold text-[var(--ink)]">
               {scenario.title}
+            </span>
+            <span className="font-mono-code text-[10.5px] rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[var(--muted)]">
+              {prism?.recommended_speaker || scenario.speaker}
             </span>
           </div>
 
@@ -415,17 +512,37 @@ export default function DemosPage() {
           {/* Left: Offline Rust Pre-Flight */}
           <div className="flex flex-col gap-4 border-b border-[var(--border)] p-5 sm:p-7 lg:border-b-0 lg:border-r">
             <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs">
-                <span className="font-semibold text-[var(--ink-secondary)]">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                <label
+                  htmlFor="demo-raw-input"
+                  className="font-semibold text-[var(--ink-secondary)]"
+                >
                   Raw input (sent if bulbul-safe OFF)
-                </span>
-                <span className="font-mono-code text-[var(--muted)]">
-                  loudness {scenario.loudness.toFixed(1)}
-                </span>
+                </label>
+                <div className="flex items-center gap-2">
+                  {isEdited && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftInput(scenario.input)}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-muted)] cursor-pointer"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                  <span className="font-mono-code text-[var(--muted)]">
+                    loudness {scenario.loudness.toFixed(1)}
+                  </span>
+                </div>
               </div>
-              <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-words rounded-2xl border border-[var(--border)] bg-[#14151c] p-4 font-mono-code text-xs leading-relaxed text-slate-100">
-                {scenario.input}
-              </pre>
+              <textarea
+                id="demo-raw-input"
+                rows={4}
+                value={draftInput}
+                onChange={(e) => setDraftInput(e.target.value)}
+                spellCheck={false}
+                className="w-full resize-y rounded-2xl border border-[var(--border)] bg-[#14151c] p-4 font-mono-code text-xs leading-relaxed text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--focus)]"
+              />
             </div>
 
             <div>
@@ -456,6 +573,7 @@ export default function DemosPage() {
                   san.events.map((ev) => (
                     <span
                       key={ev.rule_id}
+                      title={ev.sample}
                       className="rounded-full border border-[var(--indigo-line)] bg-[var(--indigo-soft)] px-2.5 py-0.5 font-mono-code text-[11px] text-[var(--indigo)]"
                     >
                       {ev.rule_id} ×{ev.count}
@@ -468,11 +586,50 @@ export default function DemosPage() {
                 )}
               </div>
             </div>
+
+            {chunks.length > 1 && (
+              <div className="border-t border-[var(--border)] pt-3">
+                <div className="mb-2 text-xs font-medium text-[var(--muted)]">
+                  Chunks sent ({chunks.length} · max {scenario.maxChars} chars)
+                </div>
+                <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-0.5">
+                  {chunks.map((ch) => (
+                    <div
+                      key={ch.index}
+                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-prose)] px-3 py-2 text-xs"
+                    >
+                      <div className="mb-0.5 flex justify-between font-mono-code text-[10px] text-[var(--muted)]">
+                        <span>
+                          Chunk {ch.index + 1} · {ch.chars}/{scenario.maxChars}
+                        </span>
+                        <span>
+                          {ch.boundary} · {ch.emotion}
+                        </span>
+                      </div>
+                      <p className="m-0 break-words leading-relaxed text-[var(--ink)]">
+                        {ch.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right: Live Prism + Raw vs Guarded Audio A/B */}
           <div className="flex flex-col gap-4 p-5 sm:p-7">
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={rawLoading || safeLoading}
+                onClick={runBoth}
+                className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {rawLoading || safeLoading ? "Running A/B..." : "Run A/B"}
+                </span>
+              </button>
               <button
                 type="button"
                 disabled={prismLoading}
@@ -497,7 +654,7 @@ export default function DemosPage() {
                 type="button"
                 disabled={safeLoading}
                 onClick={() => runNarrate(true)}
-                className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+                className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
               >
                 <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{safeLoading ? "Synthesizing..." : "Test Guarded (ON)"}</span>
@@ -522,32 +679,52 @@ export default function DemosPage() {
               </div>
             )}
 
+            {speedupRatio && !rawError && !safeError && (
+              <div className="flex items-center justify-between rounded-xl border border-[var(--sage-line)] bg-[var(--sage-soft)] px-3.5 py-2 font-mono-code text-[11px] text-[var(--sage)]">
+                <span>
+                  A/B duration: {rawDur}s raw vs {safeDur}s guarded
+                </span>
+                <span className="font-bold">{speedupRatio}x faster</span>
+              </div>
+            )}
+
             {/* Raw A/B slot */}
             <div className="rounded-2xl border border-[var(--border)] border-l-[3px] border-l-[var(--err)] bg-[var(--surface-prose)] p-4">
-              <div className="mb-2 flex items-center justify-between text-xs">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--ink)]">
                   Raw API (bulbul-safe OFF)
                 </span>
-                {rawRes?.clipping && (
-                  <span className="font-mono-code text-[11px] text-[var(--err)]">
-                    {rawRes.clipping.duration_sec}s · clipped {rawClipped}
+                {rawError ? (
+                  <span className="rounded-full border border-[var(--err-line)] bg-[var(--err-soft)] px-2 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--err)]">
+                    Expected Raw API Failure
                   </span>
+                ) : (
+                  rawRes?.clipping && (
+                    <span className="font-mono-code text-[11px] text-[var(--err)]">
+                      {rawRes.clipping.duration_sec}s · {rawPostClipped} clipped
+                    </span>
+                  )
                 )}
               </div>
               {rawError ? (
-                <p className="m-0 break-words font-mono-code text-xs text-[var(--err)]">
-                  {rawError}
-                </p>
+                <div className="space-y-1.5">
+                  <p className="m-0 text-xs text-[var(--muted)]">
+                    Direct <code className="font-mono-code">POST /text-to-speech</code> failed without guards; run Guarded (ON) to see <code className="font-mono-code">bulbul-safe</code> recover.
+                  </p>
+                  <p className="m-0 break-words rounded-xl border border-[var(--err-line)] bg-[var(--err-soft)] px-3 py-2 font-mono-code text-[11px] text-[var(--err)]">
+                    {rawError}
+                  </p>
+                </div>
               ) : rawUrl ? (
                 <audio controls src={rawUrl} className="w-full" />
               ) : (
                 <p className="m-0 text-xs text-[var(--muted)]">
-                  Click &ldquo;Test Raw API (OFF)&rdquo; to hit{" "}
+                  Click &ldquo;Test Raw API (OFF)&rdquo; or &ldquo;Run A/B&rdquo; to hit{" "}
                   <code className="font-mono-code">/text-to-speech</code>{" "}
                   directly with no guards.
                 </p>
               )}
-              {rawRes?.request_ids?.[0] && (
+              {!rawError && rawRes?.request_ids?.[0] && (
                 <div className="mt-2 font-mono-code text-[10px] text-[var(--muted)] break-all">
                   req {rawRes.request_ids[0]}
                 </div>
@@ -556,13 +733,22 @@ export default function DemosPage() {
 
             {/* Guarded A/B slot */}
             <div className="rounded-2xl border border-[var(--border)] border-l-[3px] border-l-[var(--sage)] bg-[var(--surface-prose)] p-4">
-              <div className="mb-2 flex items-center justify-between text-xs">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--ink)]">
                   Guarded (bulbul-safe ON)
                 </span>
-                {safeRes?.clipping && (
+                {!safeError && safeRes?.clipping && (
                   <span className="font-mono-code text-[11px] text-[var(--sage)]">
-                    {safeRes.clipping.duration_sec}s · raw clipped {safeClipped}
+                    {safeRes.clipping.duration_sec}s · {safePostClipped} clipped
+                    {safeRawClipped > 0
+                      ? ` (attenuated ${safeRawClipped} raw)`
+                      : ""}
+                    {typeof safeRes.clipping.lufs === "number"
+                      ? ` · ${safeRes.clipping.lufs.toFixed(1)} LUFS`
+                      : ""}
+                    {typeof safeRes.clipping.true_peak_dbtp === "number"
+                      ? ` / ${safeRes.clipping.true_peak_dbtp.toFixed(1)} dBTP`
+                      : ""}
                   </span>
                 )}
               </div>
@@ -574,11 +760,23 @@ export default function DemosPage() {
                 <audio controls src={safeUrl} className="w-full" />
               ) : (
                 <p className="m-0 text-xs text-[var(--muted)]">
-                  Click &ldquo;Test Guarded (ON)&rdquo; to run sanitization,
+                  Click &ldquo;Test Guarded (ON)&rdquo; or &ldquo;Run A/B&rdquo; to run sanitization,
                   routing, chunking, and loudness guards.
                 </p>
               )}
-              {safeRes?.request_ids?.[0] && (
+              {!safeError && (safeRes?.repairs || []).length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1">
+                  {safeRes!.repairs!.slice(0, 6).map((r, i) => (
+                    <span
+                      key={i}
+                      className="rounded-full border border-[var(--saffron-line)] bg-[var(--saffron-soft)] px-2 py-0.5 font-mono-code text-[10px] text-[var(--saffron)]"
+                    >
+                      {r}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {!safeError && safeRes?.request_ids?.[0] && (
                 <div className="mt-2 font-mono-code text-[10px] text-[var(--muted)] break-all">
                   req {safeRes.request_ids[0]}
                 </div>
@@ -598,7 +796,12 @@ export default function DemosPage() {
             Zero-key audio QA in GitHub Actions
           </h3>
           <p className="m-0 text-xs leading-relaxed text-[var(--muted)]">
-            Run <code className="font-mono-code text-[var(--indigo)]">cargo run --example ci_eval_gate</code> to inspect WER/CER, Modified Z-score duration anomalies, repetition loops, and JUnit XML output.
+            Run{" "}
+            <code className="font-mono-code text-[var(--indigo)]">
+              cargo run --example ci_eval_gate
+            </code>{" "}
+            to inspect WER/CER, Modified Z-score duration anomalies, repetition
+            loops, and JUnit XML output.
           </p>
         </div>
         <div className="studio-card rounded-2xl p-5 flex flex-col justify-between gap-3">
@@ -610,7 +813,15 @@ export default function DemosPage() {
               Drop-in scripts with zero pip installs
             </h3>
             <p className="m-0 text-xs leading-relaxed text-[var(--muted)]">
-              Try <code className="font-mono-code text-[var(--indigo)]">python sdk/python/examples/voice_agent_quickstart.py</code> or <code className="font-mono-code text-[var(--indigo)]">batch_upi_alerts.py</code>.
+              Try{" "}
+              <code className="font-mono-code text-[var(--indigo)]">
+                python sdk/python/examples/voice_agent_quickstart.py
+              </code>{" "}
+              or{" "}
+              <code className="font-mono-code text-[var(--indigo)]">
+                batch_upi_alerts.py
+              </code>
+              .
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
