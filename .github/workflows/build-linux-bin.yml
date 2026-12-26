@@ -1,0 +1,35 @@
+name: Build Linux Binaries
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "examples/drishtibook/main.rs"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --bin bulbul-safe --example drishtibook
+      - name: Strip and checksum binaries
+        run: |
+          strip target/release/bulbul-safe target/release/examples/drishtibook
+          cp target/release/examples/drishtibook drishtibook-linux-x86_64
+          cp target/release/bulbul-safe bulbul-safe-linux-x86_64
+          sha256sum drishtibook-linux-x86_64 bulbul-safe-linux-x86_64 > checksums-linux-x86_64.txt
+          cat checksums-linux-x86_64.txt
+      - name: Upload assets to v0.4.0 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload v0.4.0 drishtibook-linux-x86_64 bulbul-safe-linux-x86_64 checksums-linux-x86_64.txt --clobber
