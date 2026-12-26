@@ -6,7 +6,7 @@ export function Footer() {
           Bulbul Safe v0.4.0 · Community-built on Sarvam AI (unofficial)
         </span>
         <span className="font-mono-code text-[11px]">
-          bulbul:v4-pro · Document AI · mayura:v1 · sarvam-translate:v1 · sarvam-105b-conversations · saaras:v3
+          bulbul:v4-pro · sarvam-prism · Token Factory · Dictate · Document AI · mayura:v1 · sarvam-translate:v1 · sarvam-105b-conversations · saaras:v3
         </span>
       </div>
     </footer>

@@ -1,9 +1,3 @@
-FROM node:22-slim AS web-builder
-ENV NEXT_TELEMETRY_DISABLED=1
-WORKDIR /web
-COPY web/ ./
-RUN npm ci --no-audit --no-fund && npm run build && mv out /out && rm -rf /web/node_modules /web/.next /root/.npm
-
 FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -26,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=rust-builder /out-bin/bulbul-safe /usr/local/bin/bulbul-safe
 COPY --from=rust-builder /out-bin/drishtibook /usr/local/bin/drishtibook
-COPY --from=web-builder --chown=appuser:appuser /out /app/static
+COPY --chown=appuser:appuser examples/drishtibook/static /app/static
 COPY --chown=appuser:appuser audit-evidence.json /app/audit-evidence.json
 USER appuser
 ENV PORT=3000

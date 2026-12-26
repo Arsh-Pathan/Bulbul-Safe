@@ -2,12 +2,15 @@
 //!
 //! Gated behind the `companion` Cargo feature (enabled by default).
 //! Covers `mayura:v1` / `sarvam-translate:v1`, Document AI (`/doc-ai/v1/job/parse`),
-//! `sarvam-105b-conversations`, and `saaras:v3` STT.
+//! Token Factory (`/v2/chat/completions` with `sarvam-105b-conversations` and
+//! `/v2/embeddings` with `embeddinggemma-2`), Sarvam Prism (`/v2/systemone`),
+//! Sarvam Dictate (`/v2/dictate`), and `saaras:v3` STT.
 
 use crate::client::{BulbulError, DEFAULT_BASE_URL, parse_retry_after};
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -86,6 +89,61 @@ pub struct DocumentParseResult {
     pub blocks_count: usize,
     pub text: String,
     pub warnings: Vec<String>,
+}
+
+/// Calibrated System-1 routing analysis returned by Sarvam Prism (`POST /v2/systemone`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrismTtsAnalysis {
+    pub domain: String,
+    pub domain_confidence: f64,
+    pub domain_probabilities: HashMap<String, f64>,
+    pub needs_stem_prob: f64,
+    pub hazard_level: u8,
+    pub hazard_confidence: f64,
+    pub recommended_speaker: String,
+    pub input_tokens: u64,
+}
+
+/// Semantic passage match ranked via Token Factory `embeddinggemma-2`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievedPassage {
+    pub index: usize,
+    pub score: f32,
+    pub text: String,
+}
+
+/// Cleaned regional dictation result from Sarvam Dictate (`POST /v2/dictate`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DictateResult {
+    pub text: String,
+    pub transcript: String,
+    pub language_code: Option<String>,
+    pub model: Option<String>,
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub corrections: Vec<serde_json::Value>,
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = x as f64;
+        let yf = y as f64;
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        (dot / denom) as f32
+    }
 }
 
 #[derive(Deserialize)]
@@ -261,13 +319,14 @@ impl SarvamCompanionClient {
             .await
     }
 
+    /// Call Token Factory chat completions (`POST /v2/chat/completions`) with `sarvam-105b-conversations`.
     pub async fn chat(
         &self,
         system: &str,
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, BulbulError> {
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = format!("{}/v2/chat/completions", self.base_url);
         let body = self
             .send_with_retry(|http| {
                 http.post(&url).json(&ChatReq {
@@ -291,14 +350,252 @@ impl SarvamCompanionClient {
             status: 502,
             message: format!("chat decode error ({e})"),
         })?;
-        Ok(parsed
+        let text = parsed
             .choices
             .into_iter()
             .next()
             .and_then(|c| c.message.content)
             .unwrap_or_default()
             .trim()
-            .to_string())
+            .to_string();
+        if text.is_empty() {
+            return Err(BulbulError::Api {
+                status: 502,
+                message: "Token Factory chat returned empty choices/content".to_string(),
+            });
+        }
+        Ok(text)
+    }
+
+    /// Run calibrated System-1 routing analysis via Sarvam Prism (`POST /v2/systemone`).
+    pub async fn prism_analyze_tts(
+        &self,
+        text: &str,
+        language_code: &str,
+    ) -> Result<PrismTtsAnalysis, BulbulError> {
+        let url = format!("{}/v2/systemone", self.base_url);
+        let snippet: String = text.chars().take(2400).collect();
+        let req_body = serde_json::json!({
+            "model": "sarvam-prism",
+            "state": snippet,
+            "questions": {
+                "domain": {
+                    "type": "choice",
+                    "instructions": "Pick the best voice reading style for this text.",
+                    "criteria": {
+                        "edtech": "Academic textbook, formulas, exam notes, or study material",
+                        "audiobook": "Story, fiction, biography, or long-form narrative prose",
+                        "conversational": "Casual spoken pitch, dialogue, WhatsApp note, or chat",
+                        "news": "Factual announcement, receipt, bulletin, or formal report"
+                    }
+                },
+                "has_stem": {
+                    "type": "noul",
+                    "instructions": "Does this text contain formulas, math symbols, science units, code, or currency amounts that benefit from spoken expansion?"
+                },
+                "tts_hazard": {
+                    "type": "score",
+                    "instructions": "How likely is raw TTS to misread markup, symbols, code, or mixed formatting in this text?",
+                    "criteria": [
+                        "Clean plain prose with no markup or tricky symbols",
+                        "Minor abbreviations, dates, or punctuation formatting",
+                        "Heavy HTML/bracket tags, formulas, URLs, currency, or code"
+                    ]
+                }
+            }
+        });
+        let body = self
+            .send_with_retry(|http| http.post(&url).json(&req_body))
+            .await?;
+        let val: serde_json::Value = serde_json::from_str(&body).map_err(|e| BulbulError::Api {
+            status: 502,
+            message: format!("sarvam-prism decode error ({e})"),
+        })?;
+        let answers = &val["answers"];
+        let domain = answers["domain"]["choice"]
+            .as_str()
+            .unwrap_or("edtech")
+            .to_string();
+        let domain_confidence = answers["domain"]["confidence"].as_f64().unwrap_or(0.0);
+        let mut domain_probabilities = HashMap::new();
+        if let Some(obj) = answers["domain"]["probabilities"].as_object() {
+            for (k, v) in obj {
+                if let Some(p) = v.as_f64() {
+                    domain_probabilities.insert(k.clone(), p);
+                }
+            }
+        }
+        let needs_stem_prob = answers["has_stem"]["noul"].as_f64().unwrap_or(0.0);
+        let hazard_level = answers["tts_hazard"]["score"]
+            .as_f64()
+            .map(|f| f.round().clamp(0.0, 2.0) as u8)
+            .or_else(|| {
+                answers["tts_hazard"]["choice"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u8>().ok())
+            })
+            .unwrap_or(0);
+        let hazard_confidence = answers["tts_hazard"]["confidence"].as_f64().unwrap_or(0.0);
+        let input_tokens = val["usage"]["input_tokens"].as_u64().unwrap_or(0);
+
+        let domain_hint = match domain.as_str() {
+            "edtech" => "edtech",
+            "audiobook" => "audiobook",
+            "news" => "news",
+            _ => "conversational",
+        };
+        let recommended_speaker =
+            crate::voices::list_voices(Some(language_code), Some(domain_hint), None)
+                .into_iter()
+                .next()
+                .map(|v| v.id)
+                .unwrap_or_else(|| crate::voices::recommended_reader(language_code).to_string());
+
+        Ok(PrismTtsAnalysis {
+            domain,
+            domain_confidence,
+            domain_probabilities,
+            needs_stem_prob,
+            hazard_level,
+            hazard_confidence,
+            recommended_speaker,
+            input_tokens,
+        })
+    }
+
+    /// Generate embeddings via Token Factory (`POST /v2/embeddings`, `embeddinggemma-2`).
+    pub async fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, BulbulError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = format!("{}/v2/embeddings", self.base_url);
+        let req_body = serde_json::json!({
+            "model": "embeddinggemma-2",
+            "input": inputs,
+        });
+        let body = self
+            .send_with_retry(|http| http.post(&url).json(&req_body))
+            .await?;
+        let val: serde_json::Value = serde_json::from_str(&body).map_err(|e| BulbulError::Api {
+            status: 502,
+            message: format!("embeddinggemma-2 decode error ({e})"),
+        })?;
+        let data = val["data"].as_array().ok_or_else(|| BulbulError::Api {
+            status: 502,
+            message: "embeddinggemma-2 returned no data array".to_string(),
+        })?;
+        let mut out = Vec::with_capacity(data.len());
+        for item in data {
+            let vec: Vec<f32> = item["embedding"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|n| n.as_f64().map(|f| f as f32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(vec);
+        }
+        Ok(out)
+    }
+
+    /// Rank chapter paragraphs against a student question using Token Factory `embeddinggemma-2`.
+    pub async fn retrieve_top_passages(
+        &self,
+        chapter: &str,
+        question: &str,
+        top_k: usize,
+    ) -> Result<Vec<RetrievedPassage>, BulbulError> {
+        let passages: Vec<String> = chapter
+            .split('\n')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(32)
+            .map(|s| s.chars().take(1200).collect())
+            .collect();
+        if passages.is_empty() || top_k == 0 {
+            return Ok(Vec::new());
+        }
+        let mut inputs = Vec::with_capacity(passages.len() + 1);
+        inputs.push(format!("task: search result | query: {question}"));
+        for p in &passages {
+            inputs.push(format!("title: none | text: {p}"));
+        }
+        let vectors = self.embed(&inputs).await?;
+        if vectors.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let q_vec = &vectors[0];
+        let mut scored: Vec<RetrievedPassage> = passages
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, text)| {
+                let v = vectors.get(idx + 1)?;
+                Some(RetrievedPassage {
+                    index: idx,
+                    score: cosine_similarity(q_vec, v),
+                    text,
+                })
+            })
+            .collect();
+        scored.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        scored.truncate(top_k);
+        Ok(scored)
+    }
+
+    /// Transcribe & clean disfluent regional speech via Sarvam Dictate (`POST /v2/dictate`).
+    pub async fn dictate(
+        &self,
+        audio_bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+        language_code: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<DictateResult, BulbulError> {
+        let url = format!("{}/v2/dictate", self.base_url);
+        let shared = std::sync::Arc::new(audio_bytes);
+        let fname = filename.to_string();
+        let mime_owned = mime.to_string();
+        let lang_owned = language_code.map(str::to_string);
+        let ctx_owned = context.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+            serde_json::json!({ "text": s.chars().take(1200).collect::<String>() }).to_string()
+        });
+
+        let body = self
+            .send_with_retry(|http| {
+                let base_part = multipart::Part::bytes((*shared).clone()).file_name(fname.clone());
+                let part = base_part.mime_str(&mime_owned).unwrap_or_else(|_| {
+                    multipart::Part::bytes((*shared).clone()).file_name(fname.clone())
+                });
+                let mut form = multipart::Form::new().part("file", part);
+                if let Some(ref lang) = lang_owned
+                    && !lang.is_empty()
+                    && lang != "unknown"
+                {
+                    form = form.text("language_code", lang.clone());
+                }
+                if let Some(ref ctx) = ctx_owned {
+                    form = form.text("context", ctx.clone());
+                }
+                http.post(&url).multipart(form)
+            })
+            .await?;
+        let val: serde_json::Value = serde_json::from_str(&body).map_err(|e| BulbulError::Api {
+            status: 502,
+            message: format!("dictate decode error ({e})"),
+        })?;
+        Ok(DictateResult {
+            text: val["text"].as_str().unwrap_or_default().to_string(),
+            transcript: val["transcript"].as_str().unwrap_or_default().to_string(),
+            language_code: val["language_code"].as_str().map(str::to_string),
+            model: val["model"].as_str().map(str::to_string),
+            request_id: val["request_id"].as_str().map(str::to_string),
+            corrections: val["corrections"].as_array().cloned().unwrap_or_default(),
+        })
     }
 
     pub async fn transcribe(
@@ -319,7 +616,9 @@ impl SarvamCompanionClient {
                 let part = multipart::Part::bytes((*shared).clone())
                     .file_name(fname.clone())
                     .mime_str(&mime_owned)
-                    .unwrap_or_else(|_| multipart::Part::bytes((*shared).clone()));
+                    .unwrap_or_else(|_| {
+                        multipart::Part::bytes((*shared).clone()).file_name(fname.clone())
+                    });
                 let mut form = multipart::Form::new()
                     .part("file", part)
                     .text("model", "saaras:v3");
@@ -388,9 +687,23 @@ impl SarvamCompanionClient {
                 message: format!("Document AI start decode error ({e})"),
             })?;
         let job_id = started.job_id;
+        if job_id.is_empty()
+            || !job_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(BulbulError::Api {
+                status: 502,
+                message: "Document AI returned malformed job_id".to_string(),
+            });
+        }
         let mut final_status = String::new();
+        let deadline = Instant::now() + Duration::from_secs(75);
 
         for _ in 0..max_attempts {
+            if Instant::now() >= deadline {
+                break;
+            }
             if poll_interval_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
             }
@@ -410,7 +723,7 @@ impl SarvamCompanionClient {
                     final_status = state;
                     break;
                 }
-                "failed" | "rejected" => {
+                "failed" | "rejected" | "cancelled" | "expired" | "error" => {
                     let err_detail = st_val["error"]
                         .as_str()
                         .map(str::to_string)

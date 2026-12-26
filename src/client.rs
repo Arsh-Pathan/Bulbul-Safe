@@ -308,6 +308,7 @@ struct ResilienceState {
     good_streak: usize,
     cooldown_until: Option<Instant>,
     circuit_state: CircuitState,
+    circuit_epoch: u64,
     circuit_open_until: Option<Instant>,
     half_open_in_flight: bool,
     half_open_ok: usize,
@@ -329,6 +330,7 @@ impl ResilienceState {
             good_streak: 0,
             cooldown_until: None,
             circuit_state: CircuitState::Closed,
+            circuit_epoch: 0,
             circuit_open_until: None,
             half_open_in_flight: false,
             half_open_ok: 0,
@@ -356,18 +358,14 @@ impl ResilienceState {
                 self.half_open_ok = 0;
                 Ok(())
             }
-            CircuitState::HalfOpen => {
-                if self.half_open_in_flight {
-                    return Err(BulbulError::CircuitOpen {
-                        retry_after_ms: 250,
-                    });
-                }
-                Ok(())
-            }
+            CircuitState::HalfOpen => Ok(()),
         }
     }
 
-    fn record_success(&mut self, rtt_ms: u64, target_rtt_ms: u64) {
+    fn record_success(&mut self, epoch: u64, rtt_ms: u64, target_rtt_ms: u64) {
+        if epoch != self.circuit_epoch {
+            return;
+        }
         self.outcomes.push_back(true);
         while self.outcomes.len() > self.window {
             self.outcomes.pop_front();
@@ -408,7 +406,10 @@ impl ResilienceState {
         });
     }
 
-    fn record_transient_failure(&mut self) {
+    fn record_transient_failure(&mut self, epoch: u64) {
+        if epoch != self.circuit_epoch {
+            return;
+        }
         self.good_streak = 0;
         self.outcomes.push_back(false);
         while self.outcomes.len() > self.window {
@@ -418,6 +419,7 @@ impl ResilienceState {
             CircuitState::HalfOpen => {
                 self.half_open_in_flight = false;
                 self.half_open_ok = 0;
+                self.circuit_epoch = self.circuit_epoch.wrapping_add(1);
                 self.circuit_state = CircuitState::Open;
                 self.circuit_open_until = Some(Instant::now() + self.circuit_cooldown);
             }
@@ -425,6 +427,7 @@ impl ResilienceState {
                 if self.outcomes.len() >= (self.window / 2).max(4) {
                     let fails = self.outcomes.iter().filter(|&&ok| !ok).count();
                     if (fails as f64 / self.outcomes.len() as f64) >= self.failure_rate {
+                        self.circuit_epoch = self.circuit_epoch.wrapping_add(1);
                         self.circuit_state = CircuitState::Open;
                         self.circuit_open_until = Some(Instant::now() + self.circuit_cooldown);
                     }
@@ -442,6 +445,13 @@ struct ResilienceController {
 
 struct SlotGuard<'a> {
     ctrl: &'a ResilienceController,
+    epoch: u64,
+}
+
+impl SlotGuard<'_> {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
 }
 
 impl Drop for SlotGuard<'_> {
@@ -497,10 +507,11 @@ impl ResilienceController {
                 };
                 if can_enter {
                     st.in_flight += 1;
+                    let epoch = st.circuit_epoch;
                     if st.circuit_state == CircuitState::HalfOpen {
                         st.half_open_in_flight = true;
                     }
-                    return Ok(SlotGuard { ctrl: self });
+                    return Ok(SlotGuard { ctrl: self, epoch });
                 }
             }
             tokio::select! {
@@ -557,7 +568,13 @@ pub fn parse_retry_after(header_val: &str) -> Option<Duration> {
         };
         let year: u64 = parts[3].parse().ok()?;
         let hms: Vec<u64> = parts[4].split(':').filter_map(|s| s.parse().ok()).collect();
-        if hms.len() != 3 || year < 1970 {
+        if hms.len() != 3
+            || !(1970..=9999).contains(&year)
+            || !(1..=31).contains(&day)
+            || hms[0] >= 24
+            || hms[1] >= 60
+            || hms[2] > 60
+        {
             return None;
         }
         // Civil-to-days approximation (Howard Hinnant algorithm)
@@ -569,7 +586,14 @@ pub fn parse_retry_after(header_val: &str) -> Option<Duration> {
         let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         let days = era * 146_097 + doe - 719_468;
-        let target_secs = (days as u64) * 86_400 + hms[0] * 3_600 + hms[1] * 60 + hms[2];
+        if days < 0 {
+            return None;
+        }
+        let target_secs = (days as u64)
+            .checked_mul(86_400)?
+            .checked_add(hms[0].checked_mul(3_600)?)?
+            .checked_add(hms[1].checked_mul(60)?)?
+            .checked_add(hms[2])?;
         let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         let diff = target_secs.saturating_sub(now_secs).min(15);
         return Some(Duration::from_secs(diff));
@@ -796,8 +820,14 @@ impl BulbulSafeClient {
         if self.config.api_key.is_empty() {
             return Err(BulbulError::MissingApiKey);
         }
-        if !opts.pace.is_finite() || !opts.pitch.is_finite() || !opts.loudness.is_finite() {
-            return Err(BulbulError::InvalidParameter("pace/pitch/loudness"));
+        if !opts.pace.is_finite()
+            || !opts.pitch.is_finite()
+            || !opts.loudness.is_finite()
+            || opts.target_lufs.is_some_and(|l| !l.is_finite())
+        {
+            return Err(BulbulError::InvalidParameter(
+                "pace/pitch/loudness/target_lufs",
+            ));
         }
         let codec_lower = opts.output_audio_codec.to_lowercase();
         let _ = codec_mime(&codec_lower)?;
@@ -813,7 +843,8 @@ impl BulbulSafeClient {
             // Acquire slot, send request, release slot BEFORE sleeping on retry so
             // 429 backoff never causes head-of-line semaphore starvation.
             let attempt_outcome = {
-                let _guard = self.resilience.acquire().await?;
+                let guard = self.resilience.acquire().await?;
+                let epoch = guard.epoch();
                 let req_t0 = Instant::now();
                 let resp = self
                     .http
@@ -826,19 +857,16 @@ impl BulbulSafeClient {
                 match resp {
                     Err(err) => {
                         let transient = err.is_timeout() || err.is_connect();
-                        if transient && attempt < self.config.max_retries {
+                        if transient {
                             self.resilience
                                 .state
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .record_transient_failure();
+                                .record_transient_failure(epoch);
+                        }
+                        if transient && attempt < self.config.max_retries {
                             Err(Some(jittered_backoff(attempt, 500, 8_000)))
                         } else {
-                            self.resilience
-                                .state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .record_transient_failure();
                             return Err(BulbulError::Http(err));
                         }
                     }
@@ -863,7 +891,7 @@ impl BulbulSafeClient {
                             if status == 429 {
                                 st.record_rate_limit(wait);
                             } else {
-                                st.record_transient_failure();
+                                st.record_transient_failure(epoch);
                             }
                             Err(Some(wait))
                         } else if !resp.status().is_success() {
@@ -872,7 +900,7 @@ impl BulbulSafeClient {
                                     .state
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .record_transient_failure();
+                                    .record_transient_failure(epoch);
                             }
                             let raw = resp.text().await.unwrap_or_default();
                             let message = serde_json::from_str::<serde_json::Value>(&raw)
@@ -892,7 +920,7 @@ impl BulbulSafeClient {
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_string);
 
-                            let (audio, req_id, warnings, first_chunk_ms) =
+                            let (audio, streamed_bytes, req_id, warnings, first_chunk_ms) =
                                 if prepared.mode == ApiMode::Stream {
                                     let warnings: Vec<String> = resp
                                         .headers()
@@ -902,19 +930,37 @@ impl BulbulSafeClient {
                                         .unwrap_or_default();
                                     let mut stream = resp.bytes_stream();
                                     let mut audio = Vec::new();
+                                    let mut byte_count = 0usize;
                                     let mut ttfb: Option<u64> = None;
                                     while let Some(part) = stream.next().await {
-                                        let bytes = part?;
+                                        let bytes = match part {
+                                            Ok(b) => b,
+                                            Err(err) => {
+                                                self.resilience
+                                                    .state
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .record_transient_failure(epoch);
+                                                return Err(BulbulError::Http(err));
+                                            }
+                                        };
                                         if ttfb.is_none() {
                                             ttfb = Some(overall_t0.elapsed().as_millis() as u64);
                                         }
+                                        byte_count += bytes.len();
                                         if let Some(cb) = on_chunk.as_deref_mut() {
                                             cb(&bytes);
                                         } else {
                                             audio.extend_from_slice(&bytes);
                                         }
                                     }
-                                    (audio, header_req_id, warnings, ttfb.unwrap_or(headers_ms))
+                                    (
+                                        audio,
+                                        byte_count,
+                                        header_req_id,
+                                        warnings,
+                                        ttfb.unwrap_or(headers_ms),
+                                    )
                                 } else {
                                     let parsed: RestTtsResponse = resp.json().await?;
                                     let audio_b64 = parsed
@@ -928,8 +974,10 @@ impl BulbulSafeClient {
                                         return Err(BulbulError::EmptyAudio);
                                     }
                                     let total_ms = overall_t0.elapsed().as_millis() as u64;
+                                    let byte_count = audio.len();
                                     (
                                         audio,
+                                        byte_count,
                                         parsed.request_id.or(header_req_id),
                                         parsed.warnings.unwrap_or_default(),
                                         total_ms,
@@ -942,13 +990,22 @@ impl BulbulSafeClient {
                                 .state
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .record_success(rtt_ms, self.config.aimd_target_rtt_ms);
+                                .record_success(epoch, rtt_ms, self.config.aimd_target_rtt_ms);
 
-                            let dur_ms = estimate_audio_duration_ms(
-                                &prepared.payload.output_audio_codec,
-                                &audio,
-                                prepared.payload.speech_sample_rate,
-                            );
+                            let dur_ms = if !audio.is_empty() {
+                                estimate_audio_duration_ms(
+                                    &prepared.payload.output_audio_codec,
+                                    &audio,
+                                    prepared.payload.speech_sample_rate,
+                                )
+                            } else {
+                                let bps = match prepared.payload.output_audio_codec.as_str() {
+                                    "wav" => (prepared.payload.speech_sample_rate as f64) * 2.0,
+                                    "mp3" | "aac" | "opus" => 16_000.0,
+                                    _ => (prepared.payload.speech_sample_rate as f64) * 1.2,
+                                };
+                                (streamed_bytes as f64 / bps.max(1.0)) * 1000.0
+                            };
                             let rtf = if dur_ms > 1.0 {
                                 ((latency_ms as f64 / dur_ms) * 1000.0).round() / 1000.0
                             } else {
@@ -963,7 +1020,7 @@ impl BulbulSafeClient {
                                 headers_ms,
                                 first_chunk_ms,
                                 latency_ms,
-                                audio_bytes: audio.len(),
+                                audio_bytes: streamed_bytes,
                                 rtf,
                                 request_id: req_id,
                                 warnings,
@@ -1028,6 +1085,15 @@ impl BulbulSafeClient {
         include_chunk_audio: bool,
     ) -> Result<SpeakResult, BulbulError> {
         let t0 = Instant::now();
+        if !opts.pace.is_finite()
+            || !opts.pitch.is_finite()
+            || !opts.loudness.is_finite()
+            || opts.target_lufs.is_some_and(|l| !l.is_finite())
+        {
+            return Err(BulbulError::InvalidParameter(
+                "pace/pitch/loudness/target_lufs",
+            ));
+        }
         let codec_check = opts.output_audio_codec.to_lowercase();
         let _ = codec_mime(&codec_check)?;
 
@@ -1340,5 +1406,13 @@ mod tests {
         assert_eq!(parse_retry_after("0.5"), Some(Duration::from_millis(500)));
         assert!(parse_retry_after("Fri, 26 Dec 2026 00:00:00 GMT").is_some());
         assert_eq!(parse_retry_after("nonsense"), None);
+        assert_eq!(
+            parse_retry_after("Fri, 26 Dec 500000000000000000 00:00:00 GMT"),
+            None
+        );
+        assert_eq!(
+            parse_retry_after("Fri, 26 Dec 2026 999999999999999999:00:00 GMT"),
+            None
+        );
     }
 }

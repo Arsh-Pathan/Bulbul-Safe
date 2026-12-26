@@ -56,12 +56,86 @@ fn re_emotion_tag() -> &'static Regex {
 
 fn re_embedded_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"</?[a-zA-Z]+>|\[[A-Z]+\]").unwrap())
+    R.get_or_init(|| {
+        Regex::new(
+            r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>|\[(?:LAUGH|CRY|SIGH|COUGH)\]",
+        )
+        .unwrap()
+    })
 }
 
 fn re_token() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"</?[a-zA-Z]+>|\[[A-Z]+\]|\S+").unwrap())
+    R.get_or_init(|| {
+        Regex::new(
+            r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>|\[(?:LAUGH|CRY|SIGH|COUGH)\]|\S+",
+        )
+        .unwrap()
+    })
+}
+
+fn is_grapheme_extender(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{0951}'..='\u{0957}'
+            | '\u{0962}'..='\u{0963}'
+            | '\u{0981}'..='\u{0983}'
+            | '\u{09BC}'
+            | '\u{09BE}'..='\u{09CD}'
+            | '\u{09D7}'
+            | '\u{09E2}'..='\u{09E3}'
+            | '\u{0A01}'..='\u{0A03}'
+            | '\u{0A3C}'
+            | '\u{0A3E}'..='\u{0A4D}'
+            | '\u{0A70}'..='\u{0A71}'
+            | '\u{0A81}'..='\u{0A83}'
+            | '\u{0ABC}'
+            | '\u{0ABE}'..='\u{0ACD}'
+            | '\u{0AE2}'..='\u{0AE3}'
+            | '\u{0B01}'..='\u{0B03}'
+            | '\u{0B3C}'
+            | '\u{0B3E}'..='\u{0B4D}'
+            | '\u{0B55}'..='\u{0B57}'
+            | '\u{0B62}'..='\u{0B63}'
+            | '\u{0B82}'
+            | '\u{0BBE}'..='\u{0BCD}'
+            | '\u{0BD7}'
+            | '\u{0C00}'..='\u{0C04}'
+            | '\u{0C3E}'..='\u{0C56}'
+            | '\u{0C62}'..='\u{0C63}'
+            | '\u{0C81}'..='\u{0C83}'
+            | '\u{0CBC}'
+            | '\u{0CBE}'..='\u{0CCD}'
+            | '\u{0CD5}'..='\u{0CD6}'
+            | '\u{0CE2}'..='\u{0CE3}'
+            | '\u{0D00}'..='\u{0D03}'
+            | '\u{0D3B}'..='\u{0D4D}'
+            | '\u{0D57}'
+            | '\u{0D62}'..='\u{0D63}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{FE0E}'..='\u{FE0F}'
+    )
+}
+
+fn split_grapheme_clusters(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for ch in s.chars() {
+        if let Some(last) = out.last_mut()
+            && (is_grapheme_extender(ch)
+                || last.ends_with([
+                    '\u{094D}', '\u{09CD}', '\u{0A4D}', '\u{0ACD}', '\u{0B4D}', '\u{0BCD}',
+                    '\u{0C4D}', '\u{0CCD}', '\u{0D4D}', '\u{200D}',
+                ]))
+        {
+            last.push(ch);
+            continue;
+        }
+        out.push(ch.to_string());
+    }
+    out
 }
 
 fn is_abbreviation_before_dot(buf: &str) -> bool {
@@ -217,8 +291,9 @@ fn split_by_tokens(unit: &str, limit: usize, final_boundary: BoundaryKind) -> Ve
 
     for m in re_token().find_iter(unit) {
         let tok = m.as_str();
-        let is_tag = (tok.starts_with('<') && tok.ends_with('>'))
-            || (tok.starts_with('[') && tok.ends_with(']'));
+        let is_tag = re_embedded_tag()
+            .find(tok)
+            .is_some_and(|tm| tm.start() == 0 && tm.end() == tok.len());
         let tok_len = tok.chars().count();
         let candidate_len = if cur.is_empty() {
             tok_len
@@ -245,15 +320,15 @@ fn split_by_tokens(unit: &str, limit: usize, final_boundary: BoundaryKind) -> Ve
                 let mut pos = 0usize;
                 for tm in re_embedded_tag().find_iter(tok) {
                     if tm.start() > pos {
-                        let plain = &tok[pos..tm.start()];
-                        for ch in plain.chars() {
-                            if cur.chars().count() >= limit {
+                        for cluster in split_grapheme_clusters(&tok[pos..tm.start()]) {
+                            let clen = cluster.chars().count();
+                            if !cur.is_empty() && cur.chars().count() + clen > limit {
                                 out.push(Unit {
                                     text: std::mem::take(&mut cur),
                                     boundary: BoundaryKind::Clause,
                                 });
                             }
-                            cur.push(ch);
+                            cur.push_str(&cluster);
                         }
                     }
                     let tag_str = tm.as_str();
@@ -267,14 +342,15 @@ fn split_by_tokens(unit: &str, limit: usize, final_boundary: BoundaryKind) -> Ve
                     pos = tm.end();
                 }
                 if pos < tok.len() {
-                    for ch in tok[pos..].chars() {
-                        if cur.chars().count() >= limit {
+                    for cluster in split_grapheme_clusters(&tok[pos..]) {
+                        let clen = cluster.chars().count();
+                        if !cur.is_empty() && cur.chars().count() + clen > limit {
                             out.push(Unit {
                                 text: std::mem::take(&mut cur),
                                 boundary: BoundaryKind::Clause,
                             });
                         }
-                        cur.push(ch);
+                        cur.push_str(&cluster);
                     }
                 }
             }
@@ -448,6 +524,7 @@ pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
         let chunk = if opts.carry_emotion
             && leading.is_none()
             && let Some(active) = stack.last()
+            && !raw.text.trim_start().starts_with(&format!("</{active}>"))
         {
             format!("<{active}> {}", raw.text)
         } else {
@@ -609,6 +686,53 @@ mod tests {
                 c.text.matches('[').count(),
                 c.text.matches(']').count(),
                 "bisected sound tag: {}",
+                c.text
+            );
+        }
+    }
+
+    #[test]
+    fn caps_oversized_unknown_angle_tokens_preserves_indic_graphemes_and_avoids_empty_close() {
+        let huge = format!("<{}>", "a".repeat(600));
+        let chunks = chunk_text(
+            &huge,
+            &ChunkOptions {
+                max_chars: 440,
+                carry_emotion: true,
+            },
+        );
+        assert!(chunks.len() >= 2);
+        for c in &chunks {
+            assert!(c.chars <= 440, "chunk exceeded limit: {}", c.chars);
+        }
+
+        let indic = format!("क{}", "की".repeat(40));
+        let ichunks = chunk_text(
+            &indic,
+            &ChunkOptions {
+                max_chars: 60,
+                carry_emotion: false,
+            },
+        );
+        for c in ichunks.iter().skip(1) {
+            assert!(
+                !c.text.starts_with('\u{0940}'),
+                "dangling Devanagari matra: {}",
+                c.text
+            );
+        }
+
+        let close_txt = format!("<whisper>{}\n</whisper> Normal.", "word ".repeat(30));
+        for c in chunk_text(
+            &close_txt,
+            &ChunkOptions {
+                max_chars: 100,
+                carry_emotion: true,
+            },
+        ) {
+            assert!(
+                !c.text.contains("<whisper> </whisper>"),
+                "empty emotion wrapper: {}",
                 c.text
             );
         }

@@ -33,7 +33,7 @@ fn re_tag_mask() -> &'static Regex {
 
 fn re_url() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:/[^\s)]*)?").unwrap())
+    R.get_or_init(|| Regex::new(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)]*)?").unwrap())
 }
 
 fn re_email() -> &'static Regex {
@@ -51,7 +51,7 @@ fn re_otp() -> &'static Regex {
 fn re_currency() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)(?:₹|\bRs\.?\s*|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+        Regex::new(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
             .unwrap()
     })
 }
@@ -199,6 +199,26 @@ fn month_name(m: u32) -> Option<&'static str> {
     MONTHS.get(m.checked_sub(1)? as usize).copied()
 }
 
+fn is_valid_date(day: u32, month: u32, year: u32) -> bool {
+    if !(1..=12).contains(&month) || day < 1 {
+        return false;
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    day <= max_day
+}
+
 fn is_devanagari(c: char) -> bool {
     matches!(c, '\u{0900}'..='\u{097F}')
 }
@@ -259,12 +279,15 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
         text = out_chars;
     }
 
-    // URLs -> host-only spoken summary
+    // URLs -> host-only spoken summary (preserve sentence-final period)
     text = re_url()
         .replace_all(&text, |caps: &regex::Captures| {
-            let host = caps[1].replace('.', " dot ");
+            let raw_host = &caps[1];
+            let host_trimmed = raw_host.trim_end_matches('.');
+            let trailing = &raw_host[host_trimmed.len()..];
+            let host = host_trimmed.replace('.', " dot ");
             push_event(&mut events, "normalize_url", caps[0].to_string());
-            host
+            format!("{host}{trailing}")
         })
         .into_owned();
 
@@ -295,6 +318,11 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
     text = re_currency()
         .replace_all(&text, |caps: &regex::Captures| {
             let raw_num = caps[1].replace(',', "");
+            if let Some((_, frac)) = raw_num.split_once('.')
+                && frac.len() > 2
+            {
+                return caps[0].to_string();
+            }
             let unit = caps
                 .get(2)
                 .map(|m| m.as_str().to_lowercase())
@@ -351,17 +379,20 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
         })
         .into_owned();
 
-    // Strict Indian DD/MM/YYYY or DD-MM-YYYY dates
+    // Strict Indian DD/MM/YYYY or DD-MM-YYYY dates (ASCII digits + real calendar validation)
     text = re_date()
         .replace_all(&text, |caps: &regex::Captures| {
+            if !caps[1].is_ascii() || !caps[2].is_ascii() || !caps[3].is_ascii() {
+                return caps[0].to_string();
+            }
             let day = caps[1].parse::<u32>().unwrap_or(0);
             let month = caps[2].parse::<u32>().unwrap_or(0);
-            let year = &caps[3];
-            if (1..=31).contains(&day)
+            let year_num = caps[3].parse::<u32>().unwrap_or(0);
+            if is_valid_date(day, month, year_num)
                 && let Some(mname) = month_name(month)
             {
                 push_event(&mut events, "normalize_in_date", caps[0].to_string());
-                return format!("{} {mname} {year}", ordinal_day(day));
+                return format!("{} {mname} {}", ordinal_day(day), &caps[3]);
             }
             caps[0].to_string()
         })
@@ -480,5 +511,21 @@ mod tests {
         let res = normalize_indic_text("नमस्ते | कैसे हो? a || b");
         assert!(res.text.contains("नमस्ते । कैसे हो?"));
         assert!(res.text.contains("a || b"));
+    }
+
+    #[test]
+    fn guards_rs232_invalid_dates_extra_decimals_and_url_periods() {
+        let rs = normalize_indic_text("Use RS232 port with ₹100.505 on 31/02/2026.");
+        assert!(rs.text.contains("RS232"), "{}", rs.text);
+        assert!(rs.text.contains("₹100.505"), "{}", rs.text);
+        assert!(rs.text.contains("31/02/2026"), "{}", rs.text);
+
+        let leap = normalize_indic_text("Exam on 29/02/2024.");
+        assert!(leap.text.contains("29th February 2024"), "{}", leap.text);
+
+        let url =
+            normalize_indic_text("Visit https://sarvam.ai. Now? Or https://sarvam.ai?a=1&b=2");
+        assert!(url.text.contains("sarvam dot ai. Now?"), "{}", url.text);
+        assert!(!url.text.contains("?a=1"), "{}", url.text);
     }
 }

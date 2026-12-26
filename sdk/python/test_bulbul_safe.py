@@ -91,6 +91,78 @@ class TestBulbulSafeParity(unittest.TestCase):
         self.assertIsNotNone(bs.parse_retry_after("Fri, 26 Dec 2026 00:00:00 GMT"))
         self.assertIsNone(bs.parse_retry_after("invalid"))
 
+    def test_audit_regressions(self):
+        # Escaped alias/whitespace injection must never become live directive
+        esc = bs.sanitize_for_bulbul("&lt;angry &gt;hi&lt;/angry &gt; &lt;furious&gt;yo&lt;/furious&gt; &lt;giggle&gt;ha &#60angry&#62ok")
+        self.assertNotIn("<angry>", esc.text)
+        self.assertNotIn("[LAUGH]", esc.text)
+
+        # Boolean HTML attr + unclosed script + math with '='
+        self.assertNotIn("<input", bs.sanitize_for_bulbul("<input disabled>hi").text)
+        self.assertNotIn("var x=1", bs.sanitize_for_bulbul("<script>var x=1;").text)
+        self.assertIn("x<b and y=1>", bs.sanitize_for_bulbul("if x<b and y=1> ok").text)
+
+        # Currency huge digit count & RS232 & invalid dates & URL trailing dot
+        huge_curr = bs.normalize_indic_text("₹" + ("1" * 4301))
+        self.assertIn("rupees", huge_curr[0])
+        self.assertIn("RS232", bs.normalize_indic_text("RS232 port")[0])
+        self.assertIn("₹100.505", bs.normalize_indic_text("₹100.505")[0])
+        self.assertIn("31/02/2026", bs.normalize_indic_text("31/02/2026")[0])
+        self.assertIn("sarvam dot ai. Now?", bs.normalize_indic_text("Visit https://sarvam.ai. Now?")[0])
+
+        # Oversized unknown angle token + Indic grapheme safety + empty close tag
+        huge_tok = "<" + ("a" * 600) + ">"
+        for ch in bs.chunk_text(huge_tok, max_chars=440, carry_emotion=True):
+            self.assertLessEqual(ch.chars, 440)
+        for ch in bs.chunk_text("क" + ("की" * 40), max_chars=60, carry_emotion=False)[1:]:
+            self.assertFalse(ch.text.startswith("\u0940"))
+        for ch in bs.chunk_text("<whisper>" + ("word " * 30) + "\n</whisper> Normal.", max_chars=100, carry_emotion=True):
+            self.assertNotIn("<whisper> </whisper>", ch.text)
+
+        # Non-finite DSP args + low sr LUFS
+        wav = make_wav([2000, -2000] * 100, sr=22050)
+        with self.assertRaises(ValueError):
+            bs.apply_headroom_ceiling(wav, target_lufs=float("nan"))
+        with self.assertRaises(ValueError):
+            bs.apply_headroom_ceiling(wav, ceiling_dbfs=float("-inf"))
+        self.assertLessEqual(bs._estimate_lufs([0.5, -0.5] * 200, 1000, 1), 0.0)
+        self.assertGreaterEqual(bs._estimate_lufs([1e-5, -1e-5] * 50, 22050, 1), -70.0)
+
+        # Half-open multi-chunk recovery must not livelock
+        wav_b64 = base64.b64encode(make_wav([1000] * 800)).decode("ascii")
+
+        class OkHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                body = json.dumps({"request_id": "ho_ok", "audios": [wav_b64], "warnings": []}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(("127.0.0.1", 0), OkHandler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            async def _ho():
+                c = bs.BulbulSafeClient("mock", base_url=f"http://127.0.0.1:{server.server_address[1]}", max_retries=0)
+                c._circuit_state = "half_open"
+                c._half_open_in_flight = False
+                c._half_open_ok = 0
+                txt = ("One sentence here. " * 25) + "Another sentence there."
+                res = await c.speak(txt, bs.SpeakOptions(max_chars=120))
+                self.assertEqual(c._circuit_state, "closed")
+                self.assertGreaterEqual(len(res.request_ids), 2)
+
+            asyncio.run(_ho())
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_mock_http_retry_stream_and_circuit_breaker(self):
         wav_b64 = base64.b64encode(make_wav([1000] * 1000)).decode("ascii")
         state = {"rest_calls": 0, "stream_hits": 0, "fail_all": False}

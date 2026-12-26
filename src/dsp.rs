@@ -130,6 +130,15 @@ pub fn compute_integrated_lufs(samples: &[f64], sr: u32, num_channels: u16) -> f
         return -70.0;
     }
 
+    // At sr < 4000 Hz the bilinear BS.1770 high-shelf tan() approaches/passes PI/2.
+    if sr < 4000 {
+        let mean_sq = samples.iter().map(|&x| x * x).sum::<f64>() / frames as f64;
+        if mean_sq <= 1e-12 {
+            return -70.0;
+        }
+        return (-0.691 + 10.0 * mean_sq.log10()).max(-70.0);
+    }
+
     // Apply K-weighting per channel and sum mean-square power across channels.
     let mut kw_sq = vec![0.0f64; frames];
     for c in 0..ch {
@@ -148,7 +157,7 @@ pub fn compute_integrated_lufs(samples: &[f64], sr: u32, num_channels: u16) -> f
         if mean_sq <= 1e-12 {
             return -70.0;
         }
-        return -0.691 + 10.0 * mean_sq.log10();
+        return (-0.691 + 10.0 * mean_sq.log10()).max(-70.0);
     }
 
     // Prefix sum for O(N) sliding 400 ms block mean square.
@@ -421,6 +430,12 @@ pub fn apply_loudness_and_true_peak(
     target_lufs: Option<f64>,
     max_true_peak_dbtp: f64,
 ) -> Result<(Vec<u8>, bool, AudioMetrics, AudioMetrics), WavError> {
+    if !max_true_peak_dbtp.is_finite()
+        || max_true_peak_dbtp <= -96.0
+        || target_lufs.is_some_and(|t| !t.is_finite())
+    {
+        return Err(WavError::MalformedHeader);
+    }
     let parsed = parse_wav_samples(wav_buf)?;
     let before = measure_audio_metrics(wav_buf)?;
     let mut gain_db = 0.0f64;
@@ -619,11 +634,23 @@ pub fn stitch_pcm_crossfade(
         } else {
             p.samples
         };
-        if pause_override_sec.is_some_and(|v| v > 0.0)
-            || boundaries
+        let safe_override = pause_override_sec
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 60.0));
+        let next_pause = match safe_override {
+            Some(sec) => sec * 1000.0,
+            None => match boundaries
                 .get(idx)
-                .is_some_and(|b| !matches!(b, BoundaryKind::End))
-        {
+                .copied()
+                .unwrap_or(BoundaryKind::Sentence)
+            {
+                BoundaryKind::Clause => cfg.clause_pause_ms,
+                BoundaryKind::Sentence => cfg.sentence_pause_ms,
+                BoundaryKind::Paragraph => cfg.paragraph_pause_ms,
+                BoundaryKind::End => 0.0,
+            },
+        };
+        if next_pause > 0.0 && idx + 1 < chunks.len() {
             let fade_frames = ((cfg.edge_fade_ms / 1000.0) * sr as f64).round() as usize;
             apply_hann_edge_fades(&mut s, ch_usize, fade_frames);
         }
@@ -646,8 +673,8 @@ pub fn stitch_pcm_crossfade(
             .get(i - 1)
             .copied()
             .unwrap_or(BoundaryKind::Sentence);
-        let pause_ms = match pause_override_sec {
-            Some(sec) => sec.max(0.0) * 1000.0,
+        let pause_ms = match pause_override_sec.filter(|v| v.is_finite()) {
+            Some(sec) => sec.clamp(0.0, 60.0) * 1000.0,
             None => match boundary {
                 BoundaryKind::Clause => cfg.clause_pause_ms,
                 BoundaryKind::Sentence => cfg.sentence_pause_ms,
@@ -763,5 +790,23 @@ mod tests {
             "unexpected trimmed len: {}",
             trimmed.len()
         );
+    }
+
+    #[test]
+    fn handles_low_sample_rate_and_rejects_non_finite_gain_args() {
+        let low_sr = [0.5, -0.5].repeat(200);
+        let lufs = compute_integrated_lufs(&low_sr, 1000, 1);
+        assert!(
+            lufs.is_finite() && (-70.0..=0.0).contains(&lufs),
+            "got {lufs}"
+        );
+
+        let quiet = [1e-5, -1e-5].repeat(50);
+        let quiet_lufs = compute_integrated_lufs(&quiet, 22_050, 1);
+        assert!(quiet_lufs >= -70.0, "got {quiet_lufs}");
+
+        let wav = encode_wav_pcm16(22_050, 1, &[0.2, -0.2, 0.3, -0.3]);
+        assert!(apply_loudness_and_true_peak(&wav, Some(f64::NAN), -1.0).is_err());
+        assert!(apply_loudness_and_true_peak(&wav, None, f64::NEG_INFINITY).is_err());
     }
 }

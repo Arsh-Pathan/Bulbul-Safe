@@ -277,7 +277,9 @@ fn re_numeric_hex_entity() -> &'static Regex {
 }
 fn re_script_style() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"(?is)<(script|style)(?:\s[^>]*)?>.*?(?:</(?:script|style)>|$)").unwrap()
+    })
 }
 fn re_md_table_sep() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -341,10 +343,113 @@ fn re_escaped_emotion_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lt;|&#0*60;|&#x0*3c;)/?(?:happy|sad|angry|fear|confused|lust|whisper|shout)(?:&gt;|&#0*62;|&#x0*3e;)",
+            r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
         )
         .unwrap()
     })
+}
+
+fn attrs_look_like_html(attrs: &str) -> bool {
+    const BOOL_ATTRS: &[&str] = &[
+        "disabled",
+        "hidden",
+        "controls",
+        "async",
+        "defer",
+        "readonly",
+        "required",
+        "checked",
+        "selected",
+        "multiple",
+        "open",
+        "autoplay",
+        "loop",
+        "muted",
+        "playsinline",
+        "novalidate",
+        "autofocus",
+        "crossorigin",
+        "nomodule",
+        "reversed",
+        "ismap",
+        "itemscope",
+        "scoped",
+        "seamless",
+        "inert",
+        "/",
+    ];
+    let trimmed = attrs.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return true;
+    }
+    let mut i = 0usize;
+    let bytes = trimmed.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        if i == start {
+            if bytes[i] == b'/' {
+                i += 1;
+                continue;
+            }
+            return false;
+        }
+        let name = &trimmed[start..i];
+        let valid_name = name.bytes().enumerate().all(|(idx, b)| {
+            b.is_ascii_alphabetic()
+                || b == b'_'
+                || b == b':'
+                || (idx > 0 && (b.is_ascii_digit() || b == b'-' || b == b'.'))
+        });
+        if !valid_name {
+            return false;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return false;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return false;
+                }
+                i += 1;
+            } else {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+            }
+        } else {
+            let lower = name.to_ascii_lowercase();
+            if !BOOL_ATTRS.contains(&lower.as_str()) {
+                return false;
+            }
+        }
+    }
+    true
 }
 fn re_spaces() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -442,7 +547,17 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     //    (`&lt;angry&gt;`) so untrusted text cannot inject prosody directives.
     let before_esc_emo = text.clone();
     text = re_escaped_emotion_tag()
-        .replace_all(&text, " ")
+        .replace_all(&text, |caps: &regex::Captures| {
+            let name = caps[1].to_lowercase();
+            if VALID_EMOTION_TAGS.contains(&name.as_str())
+                || map_emotion_alias(&name).is_some()
+                || map_sound_alias(&name).is_some()
+            {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
         .into_owned();
     if text != before_esc_emo {
         push_event(&mut events, "strip_escaped_emotion_tag", "&lt;emotion&gt;");
@@ -597,7 +712,7 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             }
 
             let base_tag = name.split(':').next().unwrap_or(name.as_str());
-            let looks_like_markup = attrs.is_empty() || attrs == "/" || attrs.contains('=');
+            let looks_like_markup = attrs_look_like_html(attrs);
             if looks_like_markup
                 && (HTML_SSML_TAGS.contains(&name.as_str()) || HTML_SSML_TAGS.contains(&base_tag))
             {
@@ -801,5 +916,25 @@ mod tests {
         assert!(out.text.contains("©"));
         assert!(out.text.contains("(soft) cloth"));
         assert!(!out.text.contains("<whisper>"));
+    }
+
+    #[test]
+    fn blocks_escaped_alias_injection_and_handles_boolean_attrs_and_math() {
+        let escaped = sanitize_for_bulbul(
+            "&lt;angry &gt;hi&lt;/angry &gt; &lt;furious&gt;yo&lt;/furious&gt; &lt;giggle&gt;ha &#60angry&#62ok",
+            &SanitizeOptions::default(),
+        );
+        assert!(!escaped.text.contains("<angry>"), "{}", escaped.text);
+        assert!(!escaped.text.contains("[LAUGH]"), "{}", escaped.text);
+
+        let html = sanitize_for_bulbul(
+            "<input disabled>hi <script>var x=1;",
+            &SanitizeOptions::default(),
+        );
+        assert!(!html.text.contains("<input"), "{}", html.text);
+        assert!(!html.text.contains("var x=1"), "{}", html.text);
+
+        let math = sanitize_for_bulbul("if x<b and y=1> ok", &SanitizeOptions::default());
+        assert!(math.text.contains("x<b and y=1>"), "{}", math.text);
     }
 }

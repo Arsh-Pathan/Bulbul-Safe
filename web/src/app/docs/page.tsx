@@ -264,7 +264,7 @@ export default function DocsPage() {
               Production guards for bulbul:v4-pro
             </h1>
             <p className="mt-3 max-w-2xl text-[0.98rem] text-[var(--muted)]">
-              Unofficial Rust SDK, broadcast DSP stitcher, CI evaluation harness, and stdlib Python companion verified against 10 live pre-GA probes.
+              Unofficial Rust SDK, broadcast DSP stitcher, CI evaluation harness, and stdlib Python companion verified against 10 live pre-GA probes. DrishtiBook layers 8 Sarvam AI products including <code className="font-mono-code text-xs text-[var(--indigo)]">sarvam-prism</code> auto-direction, Token Factory <code className="font-mono-code text-xs text-[var(--indigo)]">embeddinggemma-2</code> RAG, and <code className="font-mono-code text-xs text-[var(--indigo)]">dictate-v1</code>.
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
               <Link

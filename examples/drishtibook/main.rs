@@ -30,11 +30,18 @@ use tokio::sync::RwLock;
 use tower_http::services::ServeDir;
 
 const MAX_CHAPTER_CHARS: usize = 12_000;
+const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SESSION_CLIENTS: usize = 64;
 
+#[derive(Clone)]
+struct CachedSession {
+    bulbul: BulbulSafeClient,
+    companion: SarvamCompanionClient,
+}
+
 struct SessionCache {
-    map: HashMap<String, BulbulSafeClient>,
+    map: HashMap<String, CachedSession>,
     order: VecDeque<String>,
 }
 
@@ -46,13 +53,13 @@ impl SessionCache {
         }
     }
 
-    fn get(&self, key: &str) -> Option<BulbulSafeClient> {
+    fn get(&self, key: &str) -> Option<CachedSession> {
         self.map.get(key).cloned()
     }
 
     /// FIFO bounded eviction: inserting a 65th session evicts only the oldest entry
-    /// instead of clearing every active user's shared AIMD client.
-    fn insert(&mut self, key: String, client: BulbulSafeClient) {
+    /// instead of clearing every active user's shared AIMD & companion clients.
+    fn insert(&mut self, key: String, entry: CachedSession) {
         if self.map.contains_key(&key) {
             return;
         }
@@ -62,7 +69,7 @@ impl SessionCache {
             self.map.remove(&oldest);
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, client);
+        self.map.insert(key, entry);
     }
 }
 
@@ -92,15 +99,16 @@ impl AppState {
             .or_else(|| (!self.default_api_key.is_empty()).then(|| self.default_api_key.clone()))
     }
 
-    async fn resolve_bulbul_client(
+    async fn resolve_session(
         &self,
         headers: &HeaderMap,
-    ) -> Result<BulbulSafeClient, (StatusCode, Json<Value>)> {
+    ) -> Result<CachedSession, (StatusCode, Json<Value>)> {
         if let Some(key) = self.header_key(headers) {
             if key == self.default_api_key
-                && let Some(ref c) = self.default_client
+                && let (Some(bulbul), Some(companion)) =
+                    (self.default_client.clone(), self.default_companion.clone())
             {
-                return Ok(c.clone());
+                return Ok(CachedSession { bulbul, companion });
             }
             {
                 let guard = self.session_clients.read().await;
@@ -108,35 +116,34 @@ impl AppState {
                     return Ok(existing);
                 }
             }
-            let client = BulbulSafeClient::new(ClientConfig::new(&key))
+            let bulbul = BulbulSafeClient::new(ClientConfig::new(&key))
                 .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let companion = SarvamCompanionClient::new(&key)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let entry = CachedSession { bulbul, companion };
             let mut guard = self.session_clients.write().await;
-            guard.insert(key, client.clone());
-            return Ok(client);
+            guard.insert(key, entry.clone());
+            return Ok(entry);
         }
 
-        self.default_client
-            .clone()
-            .ok_or_else(|| err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY"))
+        match (self.default_client.clone(), self.default_companion.clone()) {
+            (Some(bulbul), Some(companion)) => Ok(CachedSession { bulbul, companion }),
+            _ => Err(err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY")),
+        }
     }
 
-    fn resolve_companion(
+    async fn resolve_bulbul_client(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<BulbulSafeClient, (StatusCode, Json<Value>)> {
+        Ok(self.resolve_session(headers).await?.bulbul)
+    }
+
+    async fn resolve_companion(
         &self,
         headers: &HeaderMap,
     ) -> Result<SarvamCompanionClient, (StatusCode, Json<Value>)> {
-        if let Some(key) = self.header_key(headers) {
-            if key == self.default_api_key
-                && let Some(ref c) = self.default_companion
-            {
-                return Ok(c.clone());
-            }
-            return SarvamCompanionClient::new(&key)
-                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
-        }
-
-        self.default_companion
-            .clone()
-            .ok_or_else(|| err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY"))
+        Ok(self.resolve_session(headers).await?.companion)
     }
 }
 
@@ -236,6 +243,22 @@ struct DoubtReq {
     translation_style: String,
 }
 
+#[derive(Deserialize)]
+struct PrismAnalyzeReq {
+    text: String,
+    #[serde(default = "default_en")]
+    language_code: String,
+}
+
+#[derive(Deserialize)]
+struct DictateReq {
+    audio_base64: String,
+    audio_mime: Option<String>,
+    #[serde(default = "default_en")]
+    language_code: String,
+    context: Option<String>,
+}
+
 #[derive(Serialize)]
 struct HealthResp {
     ok: bool,
@@ -243,7 +266,7 @@ struct HealthResp {
     has_env_key: bool,
     total_pro_voices: usize,
     languages: &'static [bulbul_safe::voices::LanguageInfo],
-    products: [&'static str; 5],
+    products: [&'static str; 8],
 }
 
 fn default_en() -> String {
@@ -311,6 +334,14 @@ async fn demo_page(State(st): State<AppState>) -> Result<Html<String>, (StatusCo
     serve_route_html(&st, "demo").await
 }
 
+fn validate_lang_code(code: &str) -> &'static str {
+    SUPPORTED_LANGUAGES
+        .iter()
+        .find(|l| l.code.eq_ignore_ascii_case(code.trim()))
+        .map(|l| l.code)
+        .unwrap_or("en-IN")
+}
+
 async fn health(State(st): State<AppState>) -> Json<HealthResp> {
     Json(HealthResp {
         ok: true,
@@ -320,6 +351,9 @@ async fn health(State(st): State<AppState>) -> Json<HealthResp> {
         languages: SUPPORTED_LANGUAGES,
         products: [
             "bulbul:v4-pro",
+            "sarvam-prism",
+            "token-factory (v2 chat + embeddinggemma-2)",
+            "dictate-v1",
             "doc-ai:parse",
             "mayura:v1 + sarvam-translate:v1",
             "sarvam-105b-conversations",
@@ -396,7 +430,7 @@ async fn parse_document(
     Json(req): Json<ParseDocReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let started = Instant::now();
-    let companion = st.resolve_companion(&headers)?;
+    let companion = st.resolve_companion(&headers).await?;
     let b64 = req.file_base64.trim();
     if b64.is_empty() {
         return Err(err_json(StatusCode::BAD_REQUEST, "Uploaded file is empty."));
@@ -594,7 +628,12 @@ async fn narrate(
 
         let wav_bytes = base64::engine::general_purpose::STANDARD
             .decode(&audio_b64)
-            .unwrap_or_default();
+            .map_err(|e| {
+                err_json(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Raw bulbul:v4-pro returned invalid audio base64: {e}"),
+                )
+            })?;
         let clipping = inspect_wav_clipping(&wav_bytes).ok();
         let req_id = payload["request_id"]
             .as_str()
@@ -650,13 +689,15 @@ async fn narrate(
             },
         );
         pre_repairs = pre_clean.repairs;
-        let companion = st.resolve_companion(&headers)?;
-        let translated = companion
-            .translate_with_style(&pre_clean.text, &req.source_lang, &req.target_lang, style)
-            .await
-            .map_err(|e| err_json(map_bulbul_status(&e), format!("Translate failed: {e}")))?;
-        working_text = translated.clone();
-        translated_text = Some(translated);
+        if !pre_clean.text.trim().is_empty() {
+            let companion = st.resolve_companion(&headers).await?;
+            let translated = companion
+                .translate_with_style(&pre_clean.text, &req.source_lang, &req.target_lang, style)
+                .await
+                .map_err(|e| err_json(map_bulbul_status(&e), format!("Translate failed: {e}")))?;
+            working_text = translated.clone();
+            translated_text = Some(translated);
+        }
     }
 
     let client = st.resolve_bulbul_client(&headers).await?;
@@ -777,8 +818,9 @@ async fn study_aid(
         ));
     }
 
-    let companion = st.resolve_companion(&headers)?;
-    let register_note = if req.translation_style != "formal" && req.language_code == "hi-IN" {
+    let companion = st.resolve_companion(&headers).await?;
+    let safe_lang = validate_lang_code(&req.language_code);
+    let register_note = if req.translation_style != "formal" && safe_lang == "hi-IN" {
         " Use everyday Hinglish (Devanagari Hindi mixed with common English words like chapter, formula, concept)."
     } else if req.translation_style != "formal" {
         " Use plain everyday spoken phrasing rather than stiff textbook language."
@@ -788,8 +830,7 @@ async fn study_aid(
     let sys = format!(
         "Return ONLY valid JSON without commentary: \
          {{\"summary\":[\"...\",\"...\",\"...\"],\"flashcards\":[{{\"q\":\"...\",\"a\":\"...\"}}]}}. \
-         Respond in BCP-47 language '{}'.{} Stay strictly grounded in the chapter.",
-        req.language_code, register_note
+         Respond in BCP-47 language '{safe_lang}'.{register_note} Stay strictly grounded in the chapter."
     );
 
     let raw = companion
@@ -819,7 +860,8 @@ async fn doubt(
         ));
     }
 
-    let companion = st.resolve_companion(&headers)?;
+    let companion = st.resolve_companion(&headers).await?;
+    let safe_lang = validate_lang_code(&req.language_code);
     let question = if let Some(b64) = req.audio_base64.filter(|s| !s.trim().is_empty()) {
         let audio_bytes = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
@@ -829,6 +871,12 @@ async fn doubt(
                     format!("Invalid audio base64: {e}"),
                 )
             })?;
+        if audio_bytes.is_empty() || audio_bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(err_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Audio must be between 1 byte and 10 MiB.",
+            ));
+        }
         let mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
         let ext = if mime.contains("mp4") || mime.contains("m4a") {
             "mp4"
@@ -838,12 +886,7 @@ async fn doubt(
             "webm"
         };
         companion
-            .transcribe(
-                audio_bytes,
-                &format!("doubt.{ext}"),
-                mime,
-                Some(&req.language_code),
-            )
+            .transcribe(audio_bytes, &format!("doubt.{ext}"), mime, Some(safe_lang))
             .await
             .map_err(|e| err_json(map_bulbul_status(&e), format!("Saaras STT failed: {e}")))?
             .transcript
@@ -857,13 +900,55 @@ async fn doubt(
             "No question heard or entered.",
         ));
     }
+    if question.chars().count() > MAX_QUESTION_CHARS {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Question exceeds {MAX_QUESTION_CHARS} character limit."),
+        ));
+    }
+
+    let para_count = req
+        .chapter
+        .split('\n')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .count();
+    let (retrieved_context, retrieved_meta) = if para_count >= 2 {
+        match companion
+            .retrieve_top_passages(&req.chapter, &question, 3)
+            .await
+        {
+            Ok(passages) if !passages.is_empty() => {
+                let ctx = passages
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let meta: Vec<Value> = passages
+                    .iter()
+                    .map(|p| {
+                        let snippet: String = p.text.chars().take(120).collect();
+                        json!({
+                            "index": p.index,
+                            "score": ((p.score as f64) * 1000.0).round() / 1000.0,
+                            "snippet": snippet,
+                        })
+                    })
+                    .collect();
+                (ctx, meta)
+            }
+            _ => (req.chapter.clone(), Vec::new()),
+        }
+    } else {
+        (req.chapter.clone(), Vec::new())
+    };
 
     let lang_name = SUPPORTED_LANGUAGES
         .iter()
-        .find(|l| l.code == req.language_code)
+        .find(|l| l.code == safe_lang)
         .map(|l| format!("{} ({})", l.name, l.code))
-        .unwrap_or_else(|| req.language_code.clone());
-    let register_note = if req.translation_style != "formal" && req.language_code == "hi-IN" {
+        .unwrap_or_else(|| safe_lang.to_string());
+    let register_note = if req.translation_style != "formal" && safe_lang == "hi-IN" {
         " Use everyday Hinglish (Devanagari Hindi mixed with common English words)."
     } else {
         " Use native script and plain spoken phrasing."
@@ -872,10 +957,7 @@ async fn doubt(
         "Answer the student's question in {lang_name} strictly grounded in the chapter below.{register_note} \
          Keep it under 350 characters. No Markdown, bullets, or asterisks."
     );
-    let prompt = format!(
-        "CHAPTER:\n{}\n\nSTUDENT QUESTION:\n{}",
-        req.chapter, question
-    );
+    let prompt = format!("CHAPTER:\n{retrieved_context}\n\nSTUDENT QUESTION:\n{question}");
 
     let answer = companion
         .chat(&sys, &prompt, 450)
@@ -887,7 +969,7 @@ async fn doubt(
         .speak(
             &answer,
             &SpeakOptions {
-                language_code: req.language_code.clone(),
+                language_code: safe_lang.to_string(),
                 speaker: req.speaker.clone(),
                 pace: 0.96,
                 ..Default::default()
@@ -904,9 +986,93 @@ async fn doubt(
         "answer": answer,
         "audio_base64": audio_b64,
         "mime_type": tts.mime_type,
+        "retrieval_model": (!retrieved_meta.is_empty()).then_some("embeddinggemma-2"),
+        "retrieved_passages": retrieved_meta,
         "repairs": tts.repairs,
         "warnings": tts.warnings,
         "request_ids": tts.request_ids,
+    })))
+}
+
+async fn prism_analyze(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PrismAnalyzeReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let text = req.text.trim();
+    if text.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Text is empty."));
+    }
+    if text.chars().count() > MAX_CHAPTER_CHARS {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
+        ));
+    }
+    let safe_lang = validate_lang_code(&req.language_code);
+    let companion = st.resolve_companion(&headers).await?;
+    let analysis = companion
+        .prism_analyze_tts(text, safe_lang)
+        .await
+        .map_err(|e| err_json(map_bulbul_status(&e), format!("Sarvam Prism failed: {e}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "model": "sarvam-prism",
+        "analysis": analysis,
+    })))
+}
+
+async fn dictate_audio(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DictateReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let b64 = req.audio_base64.trim();
+    if b64.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Audio payload is empty."));
+    }
+    let audio_bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| {
+            err_json(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid audio base64: {e}"),
+            )
+        })?;
+    if audio_bytes.is_empty() || audio_bytes.len() > MAX_UPLOAD_BYTES {
+        return Err(err_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Audio must be between 1 byte and 10 MiB.",
+        ));
+    }
+    let safe_lang = validate_lang_code(&req.language_code);
+    let mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
+    let ext = if mime.contains("mp4") || mime.contains("m4a") {
+        "mp4"
+    } else if mime.contains("wav") {
+        "wav"
+    } else {
+        "webm"
+    };
+    let companion = st.resolve_companion(&headers).await?;
+    let res = companion
+        .dictate(
+            audio_bytes,
+            &format!("dictation.{ext}"),
+            mime,
+            Some(safe_lang),
+            req.context.as_deref(),
+        )
+        .await
+        .map_err(|e| err_json(map_bulbul_status(&e), format!("Sarvam Dictate failed: {e}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "text": res.text,
+        "transcript": res.transcript,
+        "language_code": res.language_code,
+        "model": res.model,
+        "request_id": res.request_id,
+        "corrections": res.corrections,
     })))
 }
 
@@ -990,6 +1156,8 @@ async fn main() {
         .route("/api/narrate", post(narrate))
         .route("/api/study-aid", post(study_aid))
         .route("/api/doubt", post(doubt))
+        .route("/api/prism-analyze", post(prism_analyze))
+        .route("/api/dictate", post(dictate_audio))
         .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
         .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);

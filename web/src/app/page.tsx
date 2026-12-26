@@ -12,6 +12,7 @@ import {
   Mic,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   Square,
   Volume2,
 } from "lucide-react";
@@ -130,8 +131,27 @@ export default function ReaderPage() {
 
   const [doubtInput, setDoubtInput] = useState("");
   const [doubtStatus, setDoubtStatus] = useState("");
-  const [doubtAnswer, setDoubtAnswer] = useState<{ q: string; a: string; url: string } | null>(null);
+  const [doubtAnswer, setDoubtAnswer] = useState<{
+    q: string;
+    a: string;
+    url: string;
+    retrievalModel?: string | null;
+    topScore?: number | null;
+    passageCount?: number;
+  } | null>(null);
   const [recording, setRecording] = useState(false);
+
+  const [dictating, setDictating] = useState(false);
+  const [prismLoading, setPrismLoading] = useState(false);
+  const [prismNote, setPrismNote] = useState<{
+    domain: string;
+    confidence: number;
+    stemProb: number;
+    hazard: number;
+    speaker: string;
+  } | null>(null);
+  const dictateRecRef = useRef<MediaRecorder | null>(null);
+  const dictateChunksRef = useRef<Blob[]>([]);
 
   const [studyAid, setStudyAid] = useState<{
     summary: string[];
@@ -270,13 +290,23 @@ export default function ReaderPage() {
               answer?: string;
               audio_base64?: string;
               mime_type?: string;
+              retrieval_model?: string | null;
+              retrieved_passages?: Array<{ index: number; score: number; snippet: string }>;
             }>(res);
             if (!data.ok) {
               setDoubtStatus(data.error || "Voice doubt failed.");
               return;
             }
             const url = b64ToBlobUrl(data.audio_base64 || "", data.mime_type || "audio/wav");
-            setDoubtAnswer({ q: data.question || "", a: data.answer || "", url });
+            const passages = data.retrieved_passages || [];
+            setDoubtAnswer({
+              q: data.question || "",
+              a: data.answer || "",
+              url,
+              retrievalModel: data.retrieval_model || null,
+              topScore: passages.length ? passages[0].score : null,
+              passageCount: passages.length,
+            });
             setDoubtStatus("Ready.");
           } catch (err) {
             setDoubtStatus((err as Error).message);
@@ -515,13 +545,23 @@ export default function ReaderPage() {
         answer?: string;
         audio_base64?: string;
         mime_type?: string;
+        retrieval_model?: string | null;
+        retrieved_passages?: Array<{ index: number; score: number; snippet: string }>;
       }>(res);
       if (!data.ok) {
         setDoubtStatus(data.error || "Question failed.");
         return;
       }
       const url = b64ToBlobUrl(data.audio_base64 || "", data.mime_type || "audio/wav");
-      setDoubtAnswer({ q: data.question || q, a: data.answer || "", url });
+      const passages = data.retrieved_passages || [];
+      setDoubtAnswer({
+        q: data.question || q,
+        a: data.answer || "",
+        url,
+        retrievalModel: data.retrieval_model || null,
+        topScore: passages.length ? passages[0].score : null,
+        passageCount: passages.length,
+      });
       setDoubtStatus("Ready.");
     } catch (err) {
       setDoubtStatus((err as Error).message);
@@ -561,6 +601,125 @@ export default function ReaderPage() {
       setStatus((err as Error).message);
     } finally {
       setAidLoading(false);
+    }
+  };
+
+  const runPrismDirector = async () => {
+    const bodyText = text.trim();
+    if (!bodyText) {
+      setStatus("Paste text or pick a sample first.");
+      return;
+    }
+    setPrismLoading(true);
+    setStatus("Routing via Sarvam Prism...");
+    try {
+      const res = await fetch("/api/prism-analyze", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ text: bodyText, language_code: targetLang }),
+      });
+      const data = await parseJsonSafe<{
+        ok: boolean;
+        error?: string;
+        analysis?: {
+          domain: string;
+          domain_confidence: number;
+          needs_stem_prob: number;
+          hazard_level: number;
+          recommended_speaker: string;
+        };
+      }>(res);
+      if (!data.ok || !data.analysis) {
+        setStatus(data.error || "Prism analysis failed.");
+        return;
+      }
+      const a = data.analysis;
+      setPrismNote({
+        domain: a.domain,
+        confidence: Math.round(a.domain_confidence * 100),
+        stemProb: Math.round(a.needs_stem_prob * 100),
+        hazard: a.hazard_level,
+        speaker: a.recommended_speaker,
+      });
+      if (a.recommended_speaker) {
+        setSpeaker(a.recommended_speaker);
+      }
+      setStem(a.needs_stem_prob >= 0.5);
+      setStatus(`Prism set ${a.domain} voice (${a.recommended_speaker}).`);
+    } catch (err) {
+      setStatus((err as Error).message);
+    } finally {
+      setPrismLoading(false);
+    }
+  };
+
+  const toggleDictate = async () => {
+    if (dictateRecRef.current && dictateRecRef.current.state === "recording") {
+      dictateRecRef.current.stop();
+      setDictating(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      dictateChunksRef.current = [];
+      const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+      const mime = candidates.find(
+        (m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(m)
+      );
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      dictateRecRef.current = rec;
+      const actualMime = rec.mimeType || mime || "audio/webm";
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) dictateChunksRef.current.push(e.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(dictateChunksRef.current, { type: actualMime });
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const b64 = String(reader.result || "").split(",")[1];
+          setStatus("Cleaning speech via dictate-v1...");
+          try {
+            const res = await fetch("/api/dictate", {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({
+                audio_base64: b64,
+                audio_mime: actualMime,
+                language_code: targetLang,
+                context: text.slice(-400),
+              }),
+            });
+            const data = await parseJsonSafe<{
+              ok: boolean;
+              error?: string;
+              text?: string;
+              transcript?: string;
+            }>(res);
+            if (!data.ok) {
+              setStatus(data.error || "Dictate failed.");
+              return;
+            }
+            const clean = (data.text || data.transcript || "").trim();
+            if (!clean) {
+              setStatus("No speech detected.");
+              return;
+            }
+            setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean));
+            setActiveSample("");
+            setStatus("Dictated via dictate-v1.");
+          } catch (err) {
+            setStatus((err as Error).message);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      rec.start();
+      setDictating(true);
+      setTab("listen");
+      setStatus("Dictating... click Stop to insert.");
+    } catch (err) {
+      setStatus(`Mic unavailable: ${(err as Error).message}`);
     }
   };
 
@@ -675,6 +834,32 @@ export default function ReaderPage() {
                 e.target.value = "";
               }}
             />
+            <button
+              type="button"
+              onClick={toggleDictate}
+              aria-pressed={dictating}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer transition-colors ${
+                dictating
+                  ? "bg-[var(--err)] border-[var(--err)] text-white"
+                  : "btn-secondary-pill"
+              }`}
+            >
+              {dictating ? (
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{dictating ? "Stop" : "Dictate"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={runPrismDirector}
+              disabled={prismLoading}
+              className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{prismLoading ? "Routing..." : "Auto-Director"}</span>
+            </button>
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
@@ -815,6 +1000,12 @@ export default function ReaderPage() {
                     <audio ref={previewAudioRef} hidden />
                   </div>
                 </div>
+
+                {prismNote && (
+                  <div className="rounded-xl border border-[var(--indigo-line)] bg-[var(--indigo-soft)] px-3 py-1.5 font-mono-code text-[11px] text-[var(--indigo)]">
+                    Sarvam Prism: {prismNote.domain} ({prismNote.confidence}%) · STEM {prismNote.stemProb}% · hazard {prismNote.hazard}/2
+                  </div>
+                )}
 
                 {/* Clean single-line guard switch */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-muted)]/70 px-3.5 py-2.5">
@@ -1218,6 +1409,13 @@ export default function ReaderPage() {
                   </p>
                   <p className="mt-2 mb-3 text-sm leading-relaxed text-[var(--ink)]">{doubtAnswer.a}</p>
                   <audio controls src={doubtAnswer.url} className="w-full" />
+                  {doubtAnswer.retrievalModel && (
+                    <p className="mt-2.5 m-0 font-mono-code text-[10.5px] text-[var(--muted)]">
+                      Grounded via Token Factory {doubtAnswer.retrievalModel}
+                      {typeof doubtAnswer.topScore === "number" ? ` · top match ${doubtAnswer.topScore.toFixed(2)}` : ""}
+                      {doubtAnswer.passageCount ? ` (${doubtAnswer.passageCount} passages)` : ""}
+                    </p>
+                  )}
                 </div>
               )}
             </motion.div>

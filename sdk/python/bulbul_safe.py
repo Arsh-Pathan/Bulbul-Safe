@@ -307,7 +307,7 @@ _DICT_ID_RE = re.compile(r"^p_[A-Za-z0-9]{4,}$")
 _CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\r?\n.*?```|```[^`\n]+```", re.DOTALL)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE[^>]*>", re.IGNORECASE)
-_SCRIPT_STYLE_RE = re.compile(r"<(script|style)[^>]*>.*?</(script|style)>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)(?:\s[^>]*)?>.*?(?:</(?:script|style)>|$)", re.IGNORECASE | re.DOTALL)
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:-]+\|[\s|:-]*$", re.MULTILINE)
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -324,13 +324,15 @@ _BRACKET_TAG_RE = re.compile(r"\[(/?)([A-Za-z0-9][A-Za-z0-9\s_-]{0,24})\]")
 _POWER_RE = re.compile(r"([A-Za-z0-9]+)\^(-?[A-Za-z0-9]+)")
 _SPACES_RE = re.compile(r"[ \t]+")
 _NEWLINES_RE = re.compile(r"\n{3,}")
-_TOKEN_RE = re.compile(r"</?[a-zA-Z]+>|\[[A-Z]+\]|\S+")
+_VALID_BULBUL_TAG_SRC = r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>|\[(?:LAUGH|CRY|SIGH|COUGH)\]"
+_EMBEDDED_TAG_RE = re.compile(_VALID_BULBUL_TAG_SRC)
+_TOKEN_RE = re.compile(rf"{_VALID_BULBUL_TAG_SRC}|\S+")
 
-_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:/[^\s)]*)?")
+_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)]*)?")
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(?:is\s*|:|-)?\s*([0-9]{4,8})\b")
-_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.?\s*|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
-_DATE_RE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b")
+_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+_DATE_RE = re.compile(r"\b([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})\b")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.\s*|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
 _REPEATED_PUNCT_RE = re.compile(r"([!?।]){2,}|[!?]{2,}")
@@ -596,8 +598,11 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
         _push_event(events, "indic_danda_pipe", "| -> ।")
 
     def _url_sub(m: re.Match[str]) -> str:
+        raw_host = m.group(1)
+        host_trimmed = raw_host.rstrip(".")
+        trailing = raw_host[len(host_trimmed) :]
         _push_event(events, "normalize_url", m.group(0))
-        return m.group(1).replace(".", " dot ")
+        return host_trimmed.replace(".", " dot ") + trailing
 
     out = _URL_RE.sub(_url_sub, out)
 
@@ -613,8 +618,18 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
 
     out = _OTP_RE.sub(_otp_sub, out)
 
+    def _safe_words(num_str: str) -> str:
+        if len(num_str) > 10:
+            return num_str
+        try:
+            return number_to_indian_words(int(num_str))
+        except ValueError:
+            return num_str
+
     def _curr_sub(m: re.Match[str]) -> str:
         raw_num = m.group(1).replace(",", "")
+        if "." in raw_num and len(raw_num.split(".", 1)[1]) > 2:
+            return m.group(0)
         unit = (m.group(2) or "").lower()
         _push_event(events, "normalize_inr_currency", m.group(0))
         if unit:
@@ -622,21 +637,28 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
             if "." in raw_num:
                 whole, frac = raw_num.split(".", 1)
                 fw = " ".join(number_to_indian_words(int(d)) for d in frac)
-                return f"{number_to_indian_words(int(whole))} point {fw} {uw} rupees"
-            return f"{number_to_indian_words(int(raw_num))} {uw} rupees"
+                return f"{_safe_words(whole)} point {fw} {uw} rupees"
+            return f"{_safe_words(raw_num)} {uw} rupees"
         if "." in raw_num:
             whole, frac = raw_num.split(".", 1)
             paise = int(frac) * 10 if len(frac) == 1 else int(frac)
             if paise > 0:
-                return f"{number_to_indian_words(int(whole))} rupees and {number_to_indian_words(paise)} paise"
-            return f"{number_to_indian_words(int(whole))} rupees"
-        return f"{number_to_indian_words(int(raw_num))} rupees"
+                return f"{_safe_words(whole)} rupees and {number_to_indian_words(paise)} paise"
+            return f"{_safe_words(whole)} rupees"
+        return f"{_safe_words(raw_num)} rupees"
 
     out = _CURRENCY_RE.sub(_curr_sub, out)
 
+    def _is_valid_date(day: int, month: int, year: int) -> bool:
+        if month < 1 or month > 12 or day < 1:
+            return False
+        leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+        max_day = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
+        return day <= max_day
+
     def _date_sub(m: re.Match[str]) -> str:
         day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
-        if 1 <= day <= 31 and 1 <= month <= 12:
+        if _is_valid_date(day, month, int(year)):
             _push_event(events, "normalize_in_date", m.group(0))
             return f"{_ordinal_day(day)} {_MONTHS[month - 1]} {year}"
         return m.group(0)
@@ -739,10 +761,16 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_zero_width", "zero-width Unicode")
         text = cleaned_zw
 
-    # Neutralize escaped Bulbul emotion tags (named or numeric entities) before unescaping entities.
+    # Neutralize escaped Bulbul emotion/alias/sound tags (including spaces or missing semicolons) before unescaping.
+    def _esc_emo_sub(m: re.Match[str]) -> str:
+        name = m.group(1).lower()
+        if name in VALID_EMOTION_TAGS or name in _EMOTION_ALIASES or name in _SOUND_ALIASES:
+            return " "
+        return m.group(0)
+
     text_no_esc_emo = re.sub(
-        r"(?i)(?:&lt;|&#0*60;|&#x0*3c;)/?(?:happy|sad|angry|fear|confused|lust|whisper|shout)(?:&gt;|&#0*62;|&#x0*3e;)",
-        " ",
+        r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+        _esc_emo_sub,
         text,
     )
     if text_no_esc_emo != text:
@@ -825,7 +853,22 @@ def sanitize_for_bulbul(
                 _push_event(events, "map_sound_alias", f"{full} -> [{snd}]")
                 return f"[{snd}]"
         base_tag = name.split(":", 1)[0]
-        looks_like_markup = (not attrs) or (attrs == "/") or ("=" in attrs)
+        bool_attrs = {
+            "disabled", "hidden", "controls", "async", "defer", "readonly", "required",
+            "checked", "selected", "multiple", "open", "autoplay", "loop", "muted",
+            "playsinline", "novalidate", "autofocus", "crossorigin", "nomodule", "reversed",
+            "ismap", "itemscope", "scoped", "seamless", "inert", "/",
+        }
+        looks_like_markup = (not attrs) or (attrs == "/")
+        if not looks_like_markup:
+            clean_attrs = attrs.rstrip("/").strip() if attrs.endswith("/") else attrs
+            looks_like_markup = bool(clean_attrs) and bool(re.fullmatch(
+                r"""(?:[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?(?:\s+|$))+""",
+                clean_attrs,
+            )) and all(
+                "=" in part or part.lower() in bool_attrs
+                for part in re.findall(r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""", clean_attrs)
+            )
         if looks_like_markup and (name in _HTML_SSML_TAGS or base_tag in _HTML_SSML_TAGS):
             _push_event(events, "strip_html_ssml_tag", full)
             return " "
@@ -902,6 +945,35 @@ def _is_abbrev_dot(buf: str) -> bool:
     return last.lower() in _ABBREV_WORDS
 
 
+def _is_grapheme_extender(ch: str) -> bool:
+    o = ord(ch)
+    return (
+        0x0300 <= o <= 0x036F
+        or 0x0900 <= o <= 0x0903
+        or 0x093A <= o <= 0x094F
+        or 0x0951 <= o <= 0x0957
+        or 0x0962 <= o <= 0x0963
+        or 0x0981 <= o <= 0x0983
+        or o == 0x09BC
+        or 0x09BE <= o <= 0x09CD
+        or o == 0x09D7
+        or 0x09E2 <= o <= 0x09E3
+        or 0x0A01 <= o <= 0x0D7F and ch in "\u0A01\u0A02\u0A03\u0A3C\u0A3E\u0A3F\u0A40\u0A41\u0A42\u0A47\u0A48\u0A4B\u0A4C\u0A4D\u0A70\u0A71\u0A81\u0A82\u0A83\u0ABC\u0ABE\u0ABF\u0AC0\u0AC1\u0AC2\u0AC3\u0AC4\u0AC5\u0AC7\u0AC8\u0AC9\u0ACB\u0ACC\u0ACD\u0B01\u0B02\u0B03\u0B3C\u0B3E\u0B3F\u0B40\u0B41\u0B42\u0B43\u0B44\u0B47\u0B48\u0B4B\u0B4C\u0B4D\u0B56\u0B57\u0B82\u0BBE\u0BBF\u0BC0\u0BC1\u0BC2\u0BC6\u0BC7\u0BC8\u0BCA\u0BCB\u0BCC\u0BCD\u0BD7\u0C00\u0C01\u0C02\u0C03\u0C04\u0C3E\u0C3F\u0C40\u0C41\u0C42\u0C43\u0C44\u0C46\u0C47\u0C48\u0C4A\u0C4B\u0C4C\u0C4D\u0C55\u0C56\u0C81\u0C82\u0C83\u0CBC\u0CBE\u0CBF\u0CC0\u0CC1\u0CC2\u0CC3\u0CC4\u0CC6\u0CC7\u0CC8\u0CCA\u0CCB\u0CCC\u0CCD\u0CD5\u0CD6\u0D00\u0D01\u0D02\u0D03\u0D3E\u0D3F\u0D40\u0D41\u0D42\u0D43\u0D44\u0D46\u0D47\u0D48\u0D4A\u0D4B\u0D4C\u0D4D\u0D57"
+        or ch in "\u200C\u200D\uFE0E\uFE0F"
+    )
+
+
+def _split_grapheme_clusters(s: str) -> List[str]:
+    out: List[str] = []
+    viramas = "\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u200D"
+    for ch in s:
+        if out and (_is_grapheme_extender(ch) or out[-1][-1] in viramas):
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
 def _split_by_tokens(unit: str, limit: int, final_b: str) -> List[Tuple[str, str]]:
     if len(unit) <= limit:
         return [(unit, final_b)]
@@ -909,7 +981,7 @@ def _split_by_tokens(unit: str, limit: int, final_b: str) -> List[Tuple[str, str
     cur = ""
     for m in _TOKEN_RE.finditer(unit):
         tok = m.group(0)
-        is_tag = (tok.startswith("<") and tok.endswith(">")) or (tok.startswith("[") and tok.endswith("]"))
+        is_tag = _EMBEDDED_TAG_RE.fullmatch(tok) is not None
         cand = len(tok) if not cur else len(cur) + 1 + len(tok)
         if cand <= limit:
             cur = f"{cur} {tok}" if cur else tok
@@ -921,24 +993,24 @@ def _split_by_tokens(unit: str, limit: int, final_b: str) -> List[Tuple[str, str
                 cur = tok
             else:
                 pos = 0
-                for tm in re.finditer(r"</?[a-zA-Z]+>|\[[A-Z]+\]", tok):
+                for tm in _EMBEDDED_TAG_RE.finditer(tok):
                     if tm.start() > pos:
-                        for ch in tok[pos : tm.start()]:
-                            if len(cur) >= limit:
+                        for cl in _split_grapheme_clusters(tok[pos : tm.start()]):
+                            if cur and len(cur) + len(cl) > limit:
                                 out.append((cur, "clause"))
                                 cur = ""
-                            cur += ch
+                            cur += cl
                     tag_str = tm.group(0)
                     if cur and len(cur) + len(tag_str) > limit:
                         out.append((cur, "clause"))
                         cur = ""
                     cur += tag_str
                     pos = tm.end()
-                for ch in tok[pos:]:
-                    if len(cur) >= limit:
+                for cl in _split_grapheme_clusters(tok[pos:]):
+                    if cur and len(cur) + len(cl) > limit:
                         out.append((cur, "clause"))
                         cur = ""
-                    cur += ch
+                    cur += cl
     if cur:
         out.append((cur, final_b))
     elif out:
@@ -1041,7 +1113,8 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
 
         lead_m = tag_re.match(raw)
         leading = lead_m.group(2).lower() if (lead_m and lead_m.group(1) != "/" and lead_m.group(2).lower() in VALID_EMOTION_TAGS) else None
-        chunk = (f"<{stack[-1]}> " + raw) if (carry_emotion and not leading and stack) else raw
+        is_closing_active = bool(stack and raw.lstrip().startswith(f"</{stack[-1]}>"))
+        chunk = (f"<{stack[-1]}> " + raw) if (carry_emotion and not leading and stack and not is_closing_active) else raw
         label_emo = leading or (stack[-1] if stack else "neutral")
         for m in tag_re.finditer(raw):
             tg = m.group(2).lower()
@@ -1118,8 +1191,8 @@ def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
         raise ValueError("Invalid WAV header")
     if bps != 16:
         raise ValueError(f"Unsupported WAV bit depth {bps}; only 16-bit PCM is supported")
-    if len(pcm) % 2 != 0:
-        raise ValueError("Odd PCM byte length")
+    if len(pcm) % (ch * 2) != 0:
+        raise ValueError("Non-frame-aligned PCM byte length")
     return sr, ch, bps, pcm
 
 
@@ -1136,8 +1209,11 @@ def _encode_wav_samples(sr: int, ch: int, samples: Sequence[float]) -> bytes:
 
 def _estimate_lufs(samples: Sequence[float], sr: int, ch: int) -> float:
     frames = len(samples) // max(1, ch)
-    if frames == 0:
+    if frames == 0 or sr <= 0:
         return -70.0
+    if sr < 4000:
+        mean_sq = sum(x * x for x in samples) / frames
+        return max(-70.0, round(-0.691 + 10.0 * math.log10(mean_sq), 2)) if mean_sq > 1e-12 else -70.0
     # Simplified K-weighting (BS.1770-4 shelf + RLB) at arbitrary sample rate
     k1 = math.tan(math.pi * 1681.974450955533 / sr)
     vh = 10.0 ** (3.999843853973323 / 20.0)
@@ -1166,7 +1242,7 @@ def _estimate_lufs(samples: Sequence[float], sr: int, ch: int) -> float:
             kw_sq[f] += y2 * y2
 
     mean_sq = sum(kw_sq) / frames
-    return round(-0.691 + 10.0 * math.log10(mean_sq), 2) if mean_sq > 1e-12 else -70.0
+    return max(-70.0, round(-0.691 + 10.0 * math.log10(mean_sq), 2)) if mean_sq > 1e-12 else -70.0
 
 
 def inspect_wav_clipping(buf: bytes) -> ClippingReport:
@@ -1185,6 +1261,10 @@ def inspect_wav_clipping(buf: bytes) -> ClippingReport:
 
 
 def apply_headroom_ceiling(buf: bytes, ceiling_dbfs: float = -0.8, target_lufs: Optional[float] = None) -> Tuple[bytes, bool]:
+    if not math.isfinite(ceiling_dbfs) or ceiling_dbfs <= -96.0:
+        raise ValueError("ceiling_dbfs must be finite and > -96.0")
+    if target_lufs is not None and not math.isfinite(target_lufs):
+        raise ValueError("target_lufs must be finite")
     sr, ch, _, pcm = _parse_wav(buf)
     count = len(pcm) // 2
     samples = [s / 32768.0 for s in (struct.unpack(f"<{count}h", pcm) if count else ())]
@@ -1283,6 +1363,8 @@ class _HttpPool:
     def __init__(self, base_url: str, timeout: float) -> None:
         parsed = urllib.parse.urlparse(base_url)
         self.scheme = parsed.scheme or "https"
+        if self.scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported URL scheme: {self.scheme}")
         self.host = parsed.hostname or "api.sarvam.ai"
         self.port = parsed.port or (443 if self.scheme == "https" else 80)
         self.base_path = parsed.path.rstrip("/")
@@ -1358,6 +1440,7 @@ class BulbulSafeClient:
         self._good_streak = 0
         self._cooldown_until = 0.0
         self._circuit_state = "closed"
+        self._circuit_epoch = 0
         self._circuit_open_until = 0.0
         self._half_open_in_flight = False
         self._half_open_ok = 0
@@ -1440,9 +1523,9 @@ class BulbulSafeClient:
             self._half_open_in_flight = False
             self._half_open_ok = 0
         elif self._circuit_state == "half_open" and self._half_open_in_flight:
-            raise CircuitOpenError(250)
+            return
 
-    async def _acquire(self) -> None:
+    async def _acquire(self) -> int:
         while True:
             async with self._cond:
                 self._check_circuit_locked()
@@ -1455,7 +1538,7 @@ class BulbulSafeClient:
                         self._in_flight += 1
                         if self._circuit_state == "half_open":
                             self._half_open_in_flight = True
-                        return
+                        return self._circuit_epoch
                     await self._cond.wait()
                     continue
             await asyncio.sleep(wait)
@@ -1467,8 +1550,10 @@ class BulbulSafeClient:
                 self._half_open_in_flight = False
             self._cond.notify_all()
 
-    async def _record_success(self) -> None:
+    async def _record_success(self, epoch: int) -> None:
         async with self._cond:
+            if epoch != self._circuit_epoch:
+                return
             self._outcomes.append(True)
             if self._circuit_state == "half_open":
                 self._half_open_ok += 1
@@ -1486,16 +1571,20 @@ class BulbulSafeClient:
             self._limit = max(1, int(math.floor(self._limit * 0.7)))
             self._cooldown_until = max(self._cooldown_until, time.monotonic() + wait_s)
 
-    async def _record_failure(self) -> None:
+    async def _record_failure(self, epoch: int) -> None:
         async with self._cond:
+            if epoch != self._circuit_epoch:
+                return
             self._good_streak = 0
             self._outcomes.append(False)
             if self._circuit_state == "half_open":
+                self._circuit_epoch += 1
                 self._circuit_state = "open"
                 self._circuit_open_until = time.monotonic() + self._circuit_cooldown
             elif self._circuit_state == "closed" and len(self._outcomes) >= max(4, self._circuit_window // 2):
                 fails = sum(1 for ok in self._outcomes if not ok)
                 if (fails / len(self._outcomes)) >= self._circuit_failure_rate:
+                    self._circuit_epoch += 1
                     self._circuit_state = "open"
                     self._circuit_open_until = time.monotonic() + self._circuit_cooldown
 
@@ -1510,13 +1599,13 @@ class BulbulSafeClient:
         body_bytes = json.dumps(payload).encode("utf-8")
 
         for attempt in range(self.max_retries + 1):
-            await self._acquire()
+            epoch = await self._acquire()
             sleep_after = 0.0
             try:
                 try:
                     status, hdrs, raw_data = await asyncio.to_thread(self._pool.post_json, path, headers, body_bytes)
                 except (TimeoutError, OSError, http.client.HTTPException):
-                    await self._record_failure()
+                    await self._record_failure(epoch)
                     if attempt < self.max_retries:
                         sleep_after = random.uniform(0.15, min(8.0, 0.5 * (2**attempt)))
                     else:
@@ -1528,28 +1617,33 @@ class BulbulSafeClient:
                         if status == 429:
                             await self._record_rate_limit(wait_s)
                         else:
-                            await self._record_failure()
+                            await self._record_failure(epoch)
                         sleep_after = wait_s
-                    elif status >= 400:
+                    elif status < 200 or status >= 300:
                         if status >= 500 or status == 429:
-                            await self._record_failure()
+                            await self._record_failure(epoch)
                         raise BulbulAPIError(status, raw_data.decode("utf-8", errors="replace")[:260])
                     else:
-                        await self._record_success()
+                        await self._record_success(epoch)
                         if opts.mode == "stream":
                             rid = hdrs.get("x-request-id")
                             w_raw = hdrs.get("x-tts-warnings", "")
-                            warns = json.loads(w_raw) if w_raw.startswith("[") else []
+                            try:
+                                warns = json.loads(w_raw) if w_raw.startswith("[") else []
+                            except json.JSONDecodeError:
+                                warns = []
                             return raw_data, rid, list(warns), guards, attempt
                         parsed = json.loads(raw_data.decode("utf-8"))
                         audios = parsed.get("audios") or []
                         if not audios or not audios[0]:
                             raise BulbulError("Empty audio payload returned by API")
                         audio = base64.b64decode(audios[0])
+                        if not audio:
+                            raise BulbulError("Empty decoded audio payload returned by API")
                         rid = parsed.get("request_id") or hdrs.get("x-request-id")
                         return audio, rid, list(parsed.get("warnings") or []), guards, attempt
             finally:
-                await self._release()
+                await asyncio.shield(self._release())
             if sleep_after > 0:
                 await asyncio.sleep(sleep_after)
         raise BulbulAPIError(503, "exhausted retries")
@@ -1566,7 +1660,7 @@ class BulbulSafeClient:
         if not sanitized.text or not sanitized.has_speakable_text:
             raise ValueError("Input text is empty after sanitization")
 
-        model_cap = 2450 if opts.model == "bulbul:v4-flash" else 485
+        model_cap = 2450 if opts.model == "bulbul:v4-flash" else (1485 if opts.model in ("bulbul:v3", "bulbul:v2") else 485)
         chunks = chunk_text(sanitized.text, max_chars=min(opts.max_chars, model_cap), carry_emotion=opts.carry_emotion)
         repairs = list(sanitized.repairs)
         codec = opts.output_audio_codec.lower()

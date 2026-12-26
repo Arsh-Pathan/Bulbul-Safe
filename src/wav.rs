@@ -154,6 +154,15 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     {
         return Err(WavError::MalformedHeader);
     }
+    let fmt_size = u32::from_le_bytes([
+        buf[fmt_pos + 4],
+        buf[fmt_pos + 5],
+        buf[fmt_pos + 6],
+        buf[fmt_pos + 7],
+    ]);
+    if fmt_size < 16 {
+        return Err(WavError::MalformedHeader);
+    }
 
     let format_tag = u16::from_le_bytes([buf[fmt_pos + 8], buf[fmt_pos + 9]]);
     if format_tag != 1 {
@@ -187,10 +196,13 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
         .unwrap_or(buf.len())
         .min(buf.len());
     let pcm = &buf[start..end];
-    if !pcm.len().is_multiple_of(2) {
+    let frame_align = (num_channels as usize)
+        .checked_mul(2)
+        .ok_or(WavError::SizeOverflow)?;
+    if !pcm.len().is_multiple_of(frame_align) {
         return Err(WavError::OddPcmLength(pcm.len()));
     }
-    let bytes_per_sec = sample_rate as usize * num_channels as usize * 2;
+    let bytes_per_sec = (sample_rate as u64) * (num_channels as u64) * 2;
     let duration_sec = ((pcm.len() as f64 / bytes_per_sec as f64) * 100.0).round() / 100.0;
 
     Ok(ParsedWav {
@@ -314,8 +326,15 @@ pub fn stitch_wav_buffers(chunks: &[Vec<u8>], pause_sec: f64) -> Result<Vec<u8>,
     let sr = parsed_list[0].sample_rate;
     let ch = parsed_list[0].num_channels;
     let bps = parsed_list[0].bits_per_sample;
-    let block_align = ch * (bps / 8);
-    let pause_bytes = ((sr as f64 * pause_sec.max(0.0)) as usize) * block_align as usize;
+    let block_align = ch.checked_mul(bps / 8).ok_or(WavError::SizeOverflow)?;
+    let safe_pause = if pause_sec.is_finite() {
+        pause_sec.clamp(0.0, 60.0)
+    } else {
+        0.0
+    };
+    let pause_bytes = ((sr as f64 * safe_pause) as usize)
+        .checked_mul(block_align as usize)
+        .ok_or(WavError::SizeOverflow)?;
 
     let mut total_pcm = 0usize;
     for p in &parsed_list {
@@ -424,5 +443,27 @@ mod tests {
             parse_wav(&zero_sr),
             Err(WavError::MalformedHeader)
         ));
+    }
+
+    #[test]
+    fn rejects_truncated_fmt_and_unaligned_stereo_and_caps_inf_pause() {
+        let mut short_fmt = make_wav(&[1000, 2000], 22050);
+        short_fmt[16..20].copy_from_slice(&12u32.to_le_bytes());
+        assert!(matches!(
+            parse_wav(&short_fmt),
+            Err(WavError::MalformedHeader)
+        ));
+
+        let mut stereo_odd = Vec::new();
+        stereo_odd.extend_from_slice(&encode_wav_header(22050, 2, 16, 6).unwrap());
+        stereo_odd.extend_from_slice(&[0u8; 6]);
+        assert!(matches!(
+            parse_wav(&stereo_odd),
+            Err(WavError::OddPcmLength(6))
+        ));
+
+        let a = make_wav(&[100, 200], 22050);
+        let b = make_wav(&[300, 400], 22050);
+        assert!(stitch_wav_buffers(&[a, b], f64::INFINITY).is_ok());
     }
 }
