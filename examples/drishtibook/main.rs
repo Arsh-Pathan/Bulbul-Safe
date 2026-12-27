@@ -15,9 +15,10 @@ use axum::{
 };
 use base64::Engine;
 use bulbul_safe::{
-    BulbulError, BulbulSafeClient, ChunkOptions, ClientConfig, PRO_SPEAKERS, SUPPORTED_LANGUAGES,
-    SanitizeOptions, SarvamCompanionClient, SpeakOptions, TranslateStyle, chunk_text,
-    inspect_wav_clipping, list_voices, recommended_reader, sanitize_for_bulbul,
+    BulbulError, BulbulSafeClient, ChunkOptions, ClientConfig, PRO_SPEAKERS, RefineMode,
+    RefineOptions, SUPPORTED_LANGUAGES, SanitizeOptions, SarvamCompanionClient, SpeakOptions,
+    TranslateStyle, chunk_text, inspect_wav_clipping, list_voices, recommended_reader,
+    sanitize_for_bulbul,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -219,6 +220,10 @@ struct NarrateReq {
     translation_style: String,
     #[serde(default = "default_true")]
     bulbul_safe: bool,
+    #[serde(default)]
+    refine: bool,
+    #[serde(default)]
+    refine_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -243,6 +248,20 @@ struct DoubtReq {
     translation_style: String,
 }
 
+#[derive(Deserialize)]
+struct RefineReq {
+    text: String,
+    #[serde(default = "default_en")]
+    language_code: String,
+    #[serde(default = "default_refine_mode")]
+    mode: String,
+    #[serde(default = "default_true")]
+    strict_numbers: bool,
+}
+
+fn default_refine_mode() -> String {
+    "clean-ocr".to_string()
+}
 #[derive(Deserialize)]
 struct PrismAnalyzeReq {
     text: String,
@@ -391,6 +410,7 @@ async fn sandbox(Json(req): Json<SandboxReq>) -> Result<Json<Value>, (StatusCode
         ));
     }
     let opts = SanitizeOptions {
+        enabled: true,
         map_aliases: true,
         normalize_textbook: req.normalize_textbook,
         normalize_indic: req.normalize_indic,
@@ -681,18 +701,36 @@ async fn narrate(
     let mut pre_repairs: Vec<String> = Vec::new();
     let mut translated_text: Option<String> = None;
     let should_translate = req.translate && req.source_lang != req.target_lang;
+    if req.refine {
+        let companion = st.resolve_companion(&headers).await?;
+        let refine_opts = RefineOptions {
+            mode: RefineMode::parse(req.refine_mode.as_deref().unwrap_or("clean-ocr")),
+            language_code: req.source_lang.clone(),
+            strict_numbers: true,
+        };
+        let refined = companion
+            .refine_for_tts(&working_text, &refine_opts, &SanitizeOptions::default())
+            .await;
+        if refined.used_llm {
+            pre_repairs.push(format!("llm_refine ({})", refined.mode));
+        } else if let Some(reason) = refined.fallback_reason {
+            pre_repairs.push(format!("llm_refine_fallback ({reason})"));
+        }
+        working_text = refined.text;
+    }
     if should_translate {
         // Strip markup only before translation so English STEM expansions aren't baked into pre-translation prose.
         let pre_clean = sanitize_for_bulbul(
             &working_text,
             &SanitizeOptions {
+                enabled: true,
                 map_aliases: false,
                 normalize_textbook: false,
                 normalize_indic: false,
                 strip_all_tags: true,
             },
         );
-        pre_repairs = pre_clean.repairs;
+        pre_repairs.extend(pre_clean.repairs);
         if !pre_clean.text.trim().is_empty() {
             let companion = st.resolve_companion(&headers).await?;
             let translated = companion
@@ -714,6 +752,7 @@ async fn narrate(
         output_audio_codec: "wav".to_string(),
         use_crossfade: true,
         sanitize: SanitizeOptions {
+            enabled: true,
             map_aliases: true,
             normalize_textbook: req.normalize_textbook,
             normalize_indic: req.normalize_textbook,
@@ -998,6 +1037,45 @@ async fn doubt(
     })))
 }
 
+async fn refine_text(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RefineReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let text = req.text.trim();
+    if text.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Text is empty."));
+    }
+    if text.chars().count() > MAX_CHAPTER_CHARS {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
+        ));
+    }
+    let safe_lang = validate_lang_code(&req.language_code);
+    let companion = st.resolve_companion(&headers).await?;
+    let opts = RefineOptions {
+        mode: RefineMode::parse(&req.mode),
+        language_code: safe_lang.to_string(),
+        strict_numbers: req.strict_numbers,
+    };
+    let result = companion
+        .refine_for_tts(text, &opts, &SanitizeOptions::default())
+        .await;
+    Ok(Json(json!({
+        "ok": true,
+        "model": result.model,
+        "mode": result.mode,
+        "used_llm": result.used_llm,
+        "fallback_reason": result.fallback_reason,
+        "violations": result.violations,
+        "original_chars": result.original_chars,
+        "refined_chars": result.refined_chars,
+        "refined_text": result.text,
+        "latency_ms": result.latency_ms,
+    })))
+}
+
 async fn prism_analyze(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -1164,6 +1242,7 @@ async fn main() {
         .route("/api/doubt", post(doubt))
         .route("/api/prism-analyze", post(prism_analyze))
         .route("/api/dictate", post(dictate_audio))
+        .route("/api/refine", post(refine_text))
         .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
         .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);

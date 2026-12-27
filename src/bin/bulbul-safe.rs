@@ -33,6 +33,7 @@ USAGE:
   bulbul-safe voices [--lang mr] [--domain narration] [--search shubh] [--json]
   bulbul-safe sync-voices [--base-url URL] [--json]
   bulbul-safe sanitize ("<text>" | --text "...") [--no-normalize] [--json]
+  bulbul-safe refine ("<text>" | --text "..." | <file> | -) [--mode clean-ocr|spoken|hinglish|table-to-prose] [--lang en-IN] [--json]
 
 SPEAK OPTIONS:
   --lang CODE          Source language (default: en-IN)
@@ -1293,6 +1294,7 @@ async fn main() {
             });
             let input = flags.get("text").cloned().unwrap_or_else(|| pos.join(" "));
             let opts = SanitizeOptions {
+                enabled: true,
                 map_aliases: true,
                 normalize_textbook: !bools.contains("no-stem"),
                 normalize_indic: !bools.contains("no-normalize"),
@@ -1518,6 +1520,7 @@ async fn main() {
                 .cloned()
                 .unwrap_or_else(|| src_lang.clone());
             let sanitize_opts = SanitizeOptions {
+                enabled: !bools.contains("no-sanitize"),
                 map_aliases: !bools.contains("no-sanitize"),
                 normalize_textbook: !bools.contains("no-sanitize"),
                 normalize_indic: !bools.contains("no-normalize") && !bools.contains("no-sanitize"),
@@ -1672,6 +1675,84 @@ async fn main() {
                     eprintln!("Synthesis failed: {e}");
                     process::exit(1);
                 }
+            }
+        }
+        "refine" => {
+            let (pos, flags, bools) = parse_strict_args(
+                tail,
+                &["text", "mode", "lang", "base-url"],
+                &["json", "no-strict-numbers"],
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                process::exit(2);
+            });
+            let input = if let Some(t) = flags.get("text") {
+                t.clone()
+            } else if let Some(first) = pos.first() {
+                if first == "-" {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).unwrap_or_else(
+                        |e| {
+                            eprintln!("Failed to read stdin: {e}");
+                            process::exit(1);
+                        },
+                    );
+                    buf
+                } else if std::path::Path::new(first).is_file() {
+                    std::fs::read_to_string(first).unwrap_or_else(|e| {
+                        eprintln!("Failed to read {first}: {e}");
+                        process::exit(1);
+                    })
+                } else {
+                    pos.join(" ")
+                }
+            } else {
+                eprintln!(
+                    "Usage: bulbul-safe refine (<text> | --text \"...\" | <file> | -) [--mode clean-ocr|spoken|hinglish|table-to-prose] [--lang en-IN] [--json]"
+                );
+                process::exit(2);
+            };
+            let key = std::env::var("SARVAM_API_KEY").unwrap_or_default();
+            if key.trim().is_empty() {
+                eprintln!("SARVAM_API_KEY is not set.");
+                process::exit(1);
+            }
+            let base = flags
+                .get("base-url")
+                .map(|s| s.as_str())
+                .unwrap_or(bulbul_safe::client::DEFAULT_BASE_URL);
+            let companion = SarvamCompanionClient::with_base_url(&key, base).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                process::exit(1);
+            });
+            let opts = bulbul_safe::RefineOptions {
+                mode: bulbul_safe::RefineMode::parse(
+                    flags.get("mode").map(|s| s.as_str()).unwrap_or("clean-ocr"),
+                ),
+                language_code: flags
+                    .get("lang")
+                    .cloned()
+                    .unwrap_or_else(|| "en-IN".to_string()),
+                strict_numbers: !bools.contains("no-strict-numbers"),
+            };
+            let res = companion
+                .refine_for_tts(&input, &opts, &SanitizeOptions::default())
+                .await;
+            if bools.contains("json") {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            } else {
+                println!(
+                    "model={} mode={} used_llm={} latency={}ms",
+                    res.model, res.mode, res.used_llm, res.latency_ms
+                );
+                if let Some(ref reason) = res.fallback_reason {
+                    println!("fallback: {reason}");
+                }
+                for v in &res.violations {
+                    println!("  violation [{}]: {}", v.rule_id, v.detail);
+                }
+                println!("\n{}", res.text);
             }
         }
         other => {

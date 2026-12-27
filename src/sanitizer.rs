@@ -116,6 +116,7 @@ pub struct SanitizeEvent {
 
 #[derive(Debug, Clone)]
 pub struct SanitizeOptions {
+    pub enabled: bool,
     pub map_aliases: bool,
     pub normalize_textbook: bool,
     pub normalize_indic: bool,
@@ -125,6 +126,7 @@ pub struct SanitizeOptions {
 impl Default for SanitizeOptions {
     fn default() -> Self {
         Self {
+            enabled: true,
             map_aliases: true,
             normalize_textbook: true,
             normalize_indic: true,
@@ -236,24 +238,28 @@ fn is_likely_vocal_bracket(raw: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    // Strip ALL_CAPS directives (e.g. [YAWN], [SNEEZE], [MUSIC], [CHUCKLE]) or known aliases.
-    let all_upper = trimmed
-        .chars()
-        .all(|c| c.is_ascii_uppercase() || c == ' ' || c == '_' || c == '-');
+    // Use an explicit vocal/stage-direction allowlist so real acronyms like
+    // [NCERT], [CBSE], [UPI], [NEET], [JEE], [API], [PDF], and [TODO] survive.
     let lower = trimmed.to_lowercase();
-    all_upper
-        || map_sound_alias(&lower).is_some()
+    map_sound_alias(&lower).is_some()
         || map_emotion_alias(&lower).is_some()
         || matches!(
             lower.as_str(),
             "yawn"
+                | "yawns"
+                | "yawning"
                 | "sneeze"
+                | "sneezes"
+                | "sneezing"
                 | "cough"
                 | "applause"
+                | "clapping"
                 | "music"
                 | "pause"
                 | "silence"
+                | "beat"
                 | "gasp"
+                | "gasps"
                 | "snort"
                 | "chuckle"
                 | "giggle"
@@ -261,6 +267,18 @@ fn is_likely_vocal_bracket(raw: &str) -> bool {
                 | "grunt"
                 | "cheering"
                 | "laughter"
+                | "whisper"
+                | "whispering"
+                | "shout"
+                | "shouting"
+                | "inhale"
+                | "exhale"
+                | "clear throat"
+                | "clears throat"
+                | "snicker"
+                | "hmm"
+                | "sfx"
+                | "bgm"
         )
 }
 
@@ -542,6 +560,17 @@ pub fn strip_bulbul_tags(text: &str) -> String {
 
 /// Sanitize arbitrary input text for safe `bulbul:v4-pro` / `bulbul:v4-flash` synthesis.
 pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText {
+    if !opts.enabled {
+        let char_count = input.chars().count();
+        let speakable = strip_bulbul_tags(input);
+        return SanitizedText {
+            text: input.to_string(),
+            events: Vec::new(),
+            repairs: Vec::new(),
+            char_count,
+            has_speakable_text: speakable.chars().any(|c| c.is_alphanumeric()),
+        };
+    }
     let mut events = Vec::new();
     let mut text = input.replace("\r\n", "\n").replace('\r', "\n");
 

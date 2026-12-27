@@ -954,6 +954,9 @@ impl BulbulSafeClient {
                                             audio.extend_from_slice(&bytes);
                                         }
                                     }
+                                    if byte_count == 0 {
+                                        return Err(BulbulError::EmptyAudio);
+                                    }
                                     (
                                         audio,
                                         byte_count,

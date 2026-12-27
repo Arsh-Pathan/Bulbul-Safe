@@ -58,6 +58,8 @@ struct ChatReq<'a> {
     messages: Vec<ChatMsg<'a>>,
     max_tokens: u32,
     temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -198,8 +200,10 @@ impl SarvamCompanionClient {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(parse_retry_after)
+                        .map(|d| d.min(Duration::from_secs(30)))
                         .unwrap_or_else(|| {
-                            Duration::from_millis(BACKOFF_MS.get(attempt).copied().unwrap_or(1800))
+                            let base_ms = BACKOFF_MS.get(attempt).copied().unwrap_or(1800);
+                            Duration::from_millis(base_ms + (attempt as u64 * 137))
                         });
                     let message = resp.text().await.unwrap_or_default();
                     let retryable = matches!(status, 429 | 502 | 503 | 504);
@@ -326,7 +330,21 @@ impl SarvamCompanionClient {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<String, BulbulError> {
+        self.chat_with_options(system, prompt, max_tokens, 0.4, false)
+            .await
+    }
+
+    /// Call Token Factory chat completions with explicit temperature and optional JSON mode.
+    pub async fn chat_with_options(
+        &self,
+        system: &str,
+        prompt: &str,
+        max_tokens: u32,
+        temperature: f32,
+        json_mode: bool,
+    ) -> Result<String, BulbulError> {
         let url = format!("{}/v2/chat/completions", self.base_url);
+        let response_format = json_mode.then(|| serde_json::json!({ "type": "json_object" }));
         let body = self
             .send_with_retry(|http| {
                 http.post(&url).json(&ChatReq {
@@ -342,13 +360,17 @@ impl SarvamCompanionClient {
                         },
                     ],
                     max_tokens,
-                    temperature: 0.4,
+                    temperature,
+                    response_format: response_format.clone(),
                 })
             })
             .await?;
         let parsed: ChatRes = serde_json::from_str(&body).map_err(|e| BulbulError::Api {
             status: 502,
-            message: format!("chat decode error ({e})"),
+            message: format!(
+                "chat decode error ({e}): {}",
+                body.chars().take(200).collect::<String>()
+            ),
         })?;
         let text = parsed
             .choices
@@ -361,10 +383,95 @@ impl SarvamCompanionClient {
         if text.is_empty() {
             return Err(BulbulError::Api {
                 status: 502,
-                message: "Token Factory chat returned empty choices/content".to_string(),
+                message: format!(
+                    "Token Factory chat returned empty choices/content: {}",
+                    body.chars().take(240).collect::<String>()
+                ),
             });
         }
         Ok(text)
+    }
+
+    /// Refine raw text for natural TTS playback using `sarvam-105b-conversations`
+    /// gated by deterministic zero-hallucination and zero-tag-injection checks.
+    /// Automatically falls back to deterministic `sanitize_for_bulbul` on any error or violation.
+    pub async fn refine_for_tts(
+        &self,
+        text: &str,
+        opts: &crate::refiner::RefineOptions,
+        sanitize_opts: &crate::sanitizer::SanitizeOptions,
+    ) -> crate::refiner::RefineResult {
+        let started = Instant::now();
+        let original_chars = text.chars().count();
+        let fallback_san = crate::sanitizer::sanitize_for_bulbul(text, sanitize_opts);
+
+        if text.trim().is_empty() {
+            return crate::refiner::RefineResult {
+                text: fallback_san.text,
+                used_llm: false,
+                model: "sarvam-105b-conversations",
+                mode: opts.mode.as_str().to_string(),
+                fallback_reason: Some("empty input".to_string()),
+                violations: Vec::new(),
+                original_chars,
+                refined_chars: fallback_san.char_count,
+                latency_ms: started.elapsed().as_millis() as u64,
+            };
+        }
+
+        let system = crate::refiner::build_refine_system_prompt(opts);
+        let max_tokens = ((original_chars as u32) * 2).clamp(256, 2048);
+
+        let llm_res = self
+            .chat_with_options(&system, text, max_tokens, 0.0, false)
+            .await;
+
+        match llm_res {
+            Ok(candidate) => {
+                let violations = crate::refiner::verify_refinement(text, &candidate, opts);
+                if violations.is_empty() {
+                    let final_san =
+                        crate::sanitizer::sanitize_for_bulbul(&candidate, sanitize_opts);
+                    crate::refiner::RefineResult {
+                        refined_chars: final_san.char_count,
+                        text: final_san.text,
+                        used_llm: true,
+                        model: "sarvam-105b-conversations",
+                        mode: opts.mode.as_str().to_string(),
+                        fallback_reason: None,
+                        violations,
+                        original_chars,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    }
+                } else {
+                    crate::refiner::RefineResult {
+                        refined_chars: fallback_san.char_count,
+                        text: fallback_san.text,
+                        used_llm: false,
+                        model: "sarvam-105b-conversations",
+                        mode: opts.mode.as_str().to_string(),
+                        fallback_reason: Some(format!(
+                            "guardrail rejected candidate ({} violation(s))",
+                            violations.len()
+                        )),
+                        violations,
+                        original_chars,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    }
+                }
+            }
+            Err(err) => crate::refiner::RefineResult {
+                refined_chars: fallback_san.char_count,
+                text: fallback_san.text,
+                used_llm: false,
+                model: "sarvam-105b-conversations",
+                mode: opts.mode.as_str().to_string(),
+                fallback_reason: Some(format!("LLM error: {err}")),
+                violations: Vec::new(),
+                original_chars,
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
+        }
     }
 
     /// Run calibrated System-1 routing analysis via Sarvam Prism (`POST /v2/systemone`).
@@ -482,10 +589,14 @@ impl SarvamCompanionClient {
         })?;
         let data = val["data"].as_array().ok_or_else(|| BulbulError::Api {
             status: 502,
-            message: "embeddinggemma-2 returned no data array".to_string(),
+            message: format!(
+                "embeddinggemma-2 returned no data array: {}",
+                body.chars().take(200).collect::<String>()
+            ),
         })?;
-        let mut out = Vec::with_capacity(data.len());
-        for item in data {
+        let mut indexed: Vec<(usize, Vec<f32>)> = Vec::with_capacity(data.len());
+        for (pos, item) in data.iter().enumerate() {
+            let idx = item["index"].as_u64().map(|n| n as usize).unwrap_or(pos);
             let vec: Vec<f32> = item["embedding"]
                 .as_array()
                 .map(|arr| {
@@ -494,7 +605,19 @@ impl SarvamCompanionClient {
                         .collect()
                 })
                 .unwrap_or_default();
-            out.push(vec);
+            indexed.push((idx, vec));
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let out: Vec<Vec<f32>> = indexed.into_iter().map(|(_, v)| v).collect();
+        if out.len() != inputs.len() || out.iter().any(|v| v.is_empty()) {
+            return Err(BulbulError::Api {
+                status: 502,
+                message: format!(
+                    "embeddinggemma-2 returned {} vectors for {} inputs",
+                    out.len(),
+                    inputs.len()
+                ),
+            });
         }
         Ok(out)
     }

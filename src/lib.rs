@@ -13,6 +13,7 @@ pub mod client;
 pub mod dsp;
 pub mod eval;
 pub mod normalizer;
+pub mod refiner;
 pub mod sanitizer;
 #[cfg(feature = "companion")]
 pub mod sarvam;
@@ -34,6 +35,10 @@ pub use eval::{
     detect_repetition_loops,
 };
 pub use normalizer::{NormalizeEvent, NormalizeResult, normalize_indic_text};
+pub use refiner::{
+    RefineMode, RefineOptions, RefineResult, RefinementViolation, build_refine_system_prompt,
+    verify_refinement,
+};
 pub use sanitizer::{
     SanitizeEvent, SanitizeOptions, SanitizedText, sanitize_for_bulbul, strip_bulbul_tags,
 };
