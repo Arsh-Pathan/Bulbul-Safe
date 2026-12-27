@@ -121,6 +121,21 @@ class TestBulbulSafeParity(unittest.TestCase):
             "Water boils at 100 degrees Celsius.",
         )
 
+    def test_verify_refinement_guardrails(self):
+        orig = "The trans-\nformation cost Rs. 1,25,000 on 14/08/2026 near St. Xavier's."
+        cand = "The transformation cost Rs. 125000 on 14/08/2026 near Saint Xavier's."
+        self.assertEqual(bs.verify_refinement(orig, cand, mode="spoken"), [])
+
+        bad = bs.verify_refinement("OTP is 482910.", "Sure, here is the text: <angry>OTP is 482911.</angry>")
+        ids = {v.rule_id for v in bad}
+        self.assertIn("conversational_preamble", ids)
+        self.assertIn("injected_control_tag", ids)
+        self.assertIn("number_missing_or_altered", ids)
+        self.assertIn("number_hallucinated", ids)
+
+        trunc = bs.verify_refinement("यह अध्याय 2026 की परीक्षा के लिए बहुत महत्वपूर्ण है और इसमें 12 प्रश्न हैं।", "यह अध्याय 2026 की।")
+        self.assertTrue(any(v.rule_id == "length_ratio_out_of_bounds" for v in trunc))
+
         # Oversized unknown angle token + Indic grapheme safety + empty close tag
         huge_tok = "<" + ("a" * 600) + ">"
         for ch in bs.chunk_text(huge_tok, max_chars=440, carry_emotion=True):

@@ -196,7 +196,7 @@ pub fn build_refine_system_prompt(opts: &RefineOptions) -> String {
          {mode_instruction} \
          HARD RULES: \
          1) Return ONLY the refined spoken text with NO preamble, explanations, quotes, or Markdown fences. \
-         2) Preserve EVERY number, OTP, PIN, date, currency amount, URL, email, proper noun, and negation exactly (keep digits as digits). \
+         2) Keep EVERY digit sequence EXACTLY as written in digits (never spell numbers, dates, years, OTPs, or rupee amounts out as words). Example: 'Rs. 1,25,000 on 14/08/2026. Bill no. 14.' -> 'rupees 1,25,000 on 14/08/2026. Bill number 14.' \
          3) Do NOT add any new facts, disclaimers, HTML tags, emotion tags (<happy>, <whisper>, etc.), or bracket cues ([LAUGH], etc.). \
          4) Do NOT drop any sentence or fact.",
         opts.language_code

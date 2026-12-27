@@ -1724,3 +1724,118 @@ class BulbulSafeClient:
             retries=retries, headroom_applied=headroom_applied,
             aimd_final_limit=self._limit, circuit_state=self._circuit_state,
         )
+
+
+# ---------------------------------------------------------------------------
+# Guarded LLM Refinement Verifier (Parity with Rust src/refiner.rs)
+# ---------------------------------------------------------------------------
+
+_REFINE_RATIO_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "clean-ocr": (0.70, 1.40),
+    "spoken": (0.65, 1.75),
+    "hinglish": (0.65, 1.75),
+    "table-to-prose": (0.65, 2.60),
+}
+
+_REFINE_NUM_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+_REFINE_TAG_RE = re.compile(
+    r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>"
+    r"|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]"
+    r"|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?)"
+)
+_REFINE_PREAMBLES = (
+    "sure,",
+    "sure!",
+    "sure:",
+    "certainly,",
+    "certainly!",
+    "here is the",
+    "here's the",
+    "here is your",
+    "here's your",
+    "below is the",
+    "as requested,",
+)
+
+
+def _fold_indic_digits(text: str) -> str:
+    out: List[str] = []
+    for ch in text:
+        cp = ord(ch)
+        mapped = None
+        for base in (0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66):
+            if base <= cp <= base + 9:
+                mapped = chr(ord("0") + (cp - base))
+                break
+        out.append(mapped if mapped is not None else ch)
+    return "".join(out)
+
+
+@dataclass
+class RefinementViolation:
+    rule_id: str
+    detail: str
+
+
+def verify_refinement(
+    original: str,
+    candidate: str,
+    mode: str = "clean-ocr",
+    strict_numbers: bool = True,
+) -> List[RefinementViolation]:
+    """Validate an LLM-refined TTS candidate against zero-hallucination and tag-injection guards."""
+    violations: List[RefinementViolation] = []
+    orig_trim = original.strip()
+    cand_trim = candidate.strip()
+
+    if not cand_trim:
+        return [RefinementViolation("empty_output", "LLM returned empty output")]
+
+    if "```" in cand_trim:
+        violations.append(RefinementViolation("code_fence_leak", "LLM output contained a Markdown code fence"))
+
+    low = cand_trim.lstrip().lower()
+    if any(low.startswith(p) for p in _REFINE_PREAMBLES):
+        violations.append(RefinementViolation("conversational_preamble", "LLM output started with conversational preamble"))
+
+    if len(orig_trim) >= 20:
+        min_r, max_r = _REFINE_RATIO_BOUNDS.get(mode, (0.70, 1.40))
+        ratio = len(cand_trim) / len(orig_trim)
+        if ratio < min_r or ratio > max_r:
+            violations.append(
+                RefinementViolation(
+                    "length_ratio_out_of_bounds",
+                    f"ratio={ratio:.2f} outside [{min_r:.2f}, {max_r:.2f}] ({len(orig_trim)} -> {len(cand_trim)} chars)",
+                )
+            )
+
+    orig_tags: Dict[str, int] = {}
+    for m in _REFINE_TAG_RE.finditer(orig_trim):
+        k = m.group(0).lower()
+        orig_tags[k] = orig_tags.get(k, 0) + 1
+    cand_tags: Dict[str, int] = {}
+    for m in _REFINE_TAG_RE.finditer(cand_trim):
+        k = m.group(0).lower()
+        cand_tags[k] = cand_tags.get(k, 0) + 1
+    for tag, cc in cand_tags.items():
+        oc = orig_tags.get(tag, 0)
+        if cc > oc:
+            violations.append(RefinementViolation("injected_control_tag", f"introduced tag '{tag}' ({oc} -> {cc})"))
+
+    if strict_numbers:
+        orig_nums: Dict[str, int] = {}
+        for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(orig_trim)):
+            k = m.group(0).replace(",", "")
+            orig_nums[k] = orig_nums.get(k, 0) + 1
+        cand_nums: Dict[str, int] = {}
+        for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(cand_trim)):
+            k = m.group(0).replace(",", "")
+            cand_nums[k] = cand_nums.get(k, 0) + 1
+        missing = sorted(f"{n} ({oc}->{cand_nums.get(n, 0)})" for n, oc in orig_nums.items() if cand_nums.get(n, 0) < oc)
+        extra = sorted(f"{n} ({orig_nums.get(n, 0)}->{cc})" for n, cc in cand_nums.items() if cc > orig_nums.get(n, 0))
+        if missing:
+            violations.append(RefinementViolation("number_missing_or_altered", f"missing/altered numeric token(s): {', '.join(missing)}"))
+        if extra:
+            violations.append(RefinementViolation("number_hallucinated", f"unexpected numeric token(s): {', '.join(extra)}"))
+
+    return violations

@@ -394,3 +394,92 @@ fn shared_parity_fixture_passes_in_rust() {
         assert_eq!(m.cer, case["expected_cer"].as_f64().unwrap());
     }
 }
+
+#[cfg(feature = "companion")]
+#[tokio::test]
+async fn embeddings_sort_by_index_and_refiner_falls_back_on_violation() {
+    use bulbul_safe::{RefineMode, RefineOptions, SanitizeOptions, SarvamCompanionClient};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = calls.clone();
+    let app = Router::new()
+        .route(
+            "/v2/embeddings",
+            post(|| async move {
+                Json(json!({
+                    "data": [
+                        { "index": 2, "embedding": [0.0, 1.0] },
+                        { "index": 0, "embedding": [1.0, 0.0] },
+                        { "index": 1, "embedding": [0.9, 0.1] }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v2/chat/completions",
+            post(move || {
+                let c = calls_ref.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    let content = if n == 0 {
+                        // Valid refinement keeping numeric tokens verbatim
+                        "The transformation near Saint Xavier's cost rupees 1,25,000 on 14/08/2026."
+                    } else {
+                        // Hallucinated number + injected emotion tag -> MUST trigger fallback
+                        "<angry>The transformation near Saint Xavier's cost rupees 9,99,999 on 14/08/2026.</angry>"
+                    };
+                    Json(json!({
+                        "choices": [{ "message": { "content": content } }]
+                    }))
+                }
+            }),
+        );
+
+    let base_url = spawn_mock(app).await;
+    let client = SarvamCompanionClient::with_base_url("mock_key", base_url).unwrap();
+
+    // 1. Out-of-order embeddings must be sorted by `index` so index 0 is returned first
+    let vecs = client
+        .embed(&["q".into(), "p1".into(), "p2".into()])
+        .await
+        .unwrap();
+    assert_eq!(vecs.len(), 3);
+    assert_eq!(vecs[0], vec![1.0, 0.0]);
+    assert_eq!(vecs[1], vec![0.9, 0.1]);
+    assert_eq!(vecs[2], vec![0.0, 1.0]);
+
+    // 2. Valid LLM refinement accepted
+    let input = "The trans-formation near St. Xavier's cost Rs. 1,25,000 on 14/08/2026.";
+    let ok = client
+        .refine_for_tts(
+            input,
+            &RefineOptions {
+                mode: RefineMode::Spoken,
+                language_code: "en-IN".into(),
+                strict_numbers: true,
+            },
+            &SanitizeOptions::default(),
+        )
+        .await;
+    assert!(ok.used_llm, "{ok:?}");
+    assert!(ok.violations.is_empty());
+    assert!(ok.text.contains("Saint Xavier's"));
+
+    // 3. Altered number + injected tag triggers deterministic fallback
+    let bad = client
+        .refine_for_tts(
+            input,
+            &RefineOptions {
+                mode: RefineMode::Spoken,
+                language_code: "en-IN".into(),
+                strict_numbers: true,
+            },
+            &SanitizeOptions::default(),
+        )
+        .await;
+    assert!(!bad.used_llm, "{bad:?}");
+    assert!(bad.fallback_reason.is_some());
+    assert!(!bad.violations.is_empty());
+    assert!(bad.text.contains("one lakh twenty-five thousand rupees"));
+    assert!(!bad.text.contains("<angry>"));
+}

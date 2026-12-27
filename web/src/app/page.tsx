@@ -150,6 +150,15 @@ export default function ReaderPage() {
     hazard: number;
     speaker: string;
   } | null>(null);
+  const [refineLoading, setRefineLoading] = useState(false);
+  const [refineMode, setRefineMode] = useState<"clean-ocr" | "spoken" | "hinglish" | "table-to-prose">("spoken");
+  const [refineNote, setRefineNote] = useState<{
+    usedLlm: boolean;
+    mode: string;
+    latencyMs: number;
+    fallbackReason?: string | null;
+    violations: Array<{ rule_id: string; detail: string }>;
+  } | null>(null);
   const dictateRecRef = useRef<MediaRecorder | null>(null);
   const dictateChunksRef = useRef<Blob[]>([]);
 
@@ -665,6 +674,60 @@ export default function ReaderPage() {
     }
   };
 
+  const runRefine = async () => {
+    const bodyText = text.trim();
+    if (!bodyText) {
+      setStatus("Paste text or pick a sample first.");
+      return;
+    }
+    setRefineLoading(true);
+    setStatus(`Refining via sarvam-105b (${refineMode})...`);
+    try {
+      const res = await fetch("/api/refine", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          text: bodyText,
+          language_code: sourceLang,
+          mode: refineMode,
+          strict_numbers: true,
+        }),
+      });
+      const data = await parseJsonSafe<{
+        ok: boolean;
+        error?: string;
+        used_llm?: boolean;
+        mode?: string;
+        latency_ms?: number;
+        fallback_reason?: string | null;
+        violations?: Array<{ rule_id: string; detail: string }>;
+        refined_text?: string;
+      }>(res);
+      if (!data.ok || !data.refined_text) {
+        setStatus(data.error || "Refinement failed.");
+        return;
+      }
+      setRefineNote({
+        usedLlm: Boolean(data.used_llm),
+        mode: data.mode || refineMode,
+        latencyMs: data.latency_ms || 0,
+        fallbackReason: data.fallback_reason || null,
+        violations: data.violations || [],
+      });
+      if (data.used_llm) {
+        setText(data.refined_text);
+        setActiveSample("");
+        setStatus(`Refined via sarvam-105b in ${data.latency_ms || 0} ms.`);
+      } else {
+        setStatus(`Guardrail fallback: ${data.fallback_reason || "deterministic sanitizer used"}.`);
+      }
+    } catch (err) {
+      setStatus((err as Error).message);
+    } finally {
+      setRefineLoading(false);
+    }
+  };
+
   const toggleDictate = async () => {
     if (dictateRecRef.current && dictateRecRef.current.state === "recording") {
       dictateRecRef.current.stop();
@@ -875,6 +938,15 @@ export default function ReaderPage() {
             </button>
             <button
               type="button"
+              onClick={runRefine}
+              disabled={refineLoading}
+              className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{refineLoading ? "Refining..." : "Refine (LLM)"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => fileRef.current?.click()}
               className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
             >
@@ -915,6 +987,7 @@ export default function ReaderPage() {
                           setVoiceQuery("");
                           setActiveSample(s.label);
                           setPrismNote(null);
+                          setRefineNote(null);
                           setError("");
                           setNarration(null);
                           setMasterUrl(null);
@@ -1032,6 +1105,27 @@ export default function ReaderPage() {
                   </div>
                 )}
 
+                {refineNote && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 font-mono-code text-[11px] ${
+                      refineNote.usedLlm
+                        ? "border-[var(--sage-line)] bg-[var(--sage-soft)] text-[var(--sage)]"
+                        : "border-[var(--saffron-line)] bg-[var(--saffron-soft)] text-[var(--saffron)]"
+                    }`}
+                  >
+                    {refineNote.usedLlm ? (
+                      <>LLM Refine ({refineNote.mode}): accepted · {refineNote.latencyMs} ms · 0 guardrail violations</>
+                    ) : (
+                      <>
+                        LLM Refine ({refineNote.mode}): fallback to sanitizer ({refineNote.latencyMs} ms) — {refineNote.fallbackReason}
+                        {refineNote.violations.length > 0
+                          ? ` [${refineNote.violations.map((v) => v.rule_id).join(", ")}]`
+                          : ""}
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {/* Clean single-line guard switch */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-muted)]/70 px-3.5 py-2.5">
                   <button
@@ -1073,6 +1167,20 @@ export default function ReaderPage() {
                         <option value="hinglish">Everyday Hinglish</option>
                         <option value="colloquial">Casual Spoken</option>
                         <option value="formal">Formal Textbook</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="refine-mode-sel" className="mb-1 block text-xs text-[var(--muted)]">LLM Refine mode</label>
+                      <select
+                        id="refine-mode-sel"
+                        value={refineMode}
+                        onChange={(e) => setRefineMode(e.target.value as "clean-ocr" | "spoken" | "hinglish" | "table-to-prose")}
+                        className="input-surface w-full rounded-lg px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="clean-ocr">Clean OCR</option>
+                        <option value="spoken">Spoken prose</option>
+                        <option value="hinglish">Hinglish rewrite</option>
+                        <option value="table-to-prose">Table to prose</option>
                       </select>
                     </div>
                     <div>
