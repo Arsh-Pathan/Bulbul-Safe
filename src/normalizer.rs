@@ -291,10 +291,14 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
         })
         .into_owned();
 
-    // Emails
+    // Emails (expand dots in both local part and domain for clear spoken readout)
     text = re_email()
         .replace_all(&text, |caps: &regex::Captures| {
-            let spoken = format!("{} at {}", &caps[1], caps[2].replace('.', " dot "));
+            let spoken = format!(
+                "{} at {}",
+                caps[1].replace('.', " dot "),
+                caps[2].replace('.', " dot ")
+            );
             push_event(&mut events, "normalize_email", caps[0].to_string());
             spoken
         })
@@ -535,6 +539,13 @@ mod tests {
                 .contains("upi dot example dot com. OTP 4 8 2 9 1 0."),
             "{}",
             url_q.text
+        );
+
+        let email = normalize_indic_text("Mail first.last@sarvam.ai today.");
+        assert!(
+            email.text.contains("first dot last at sarvam dot ai"),
+            "{}",
+            email.text
         );
     }
 }

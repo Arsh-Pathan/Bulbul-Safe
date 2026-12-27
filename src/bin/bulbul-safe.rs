@@ -745,7 +745,7 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
         );
     }
 
-    if (fail_on_reg && (failed_cases > 0 || regressed)) || regressed {
+    if failed_cases > 0 || (fail_on_reg && regressed) {
         process::exit(1);
     }
 }

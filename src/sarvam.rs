@@ -258,8 +258,11 @@ impl SarvamCompanionClient {
             let chunks = split_translate_chunks(trimmed, max_chunk_chars);
             let mut para_out = Vec::new();
             for chunk in chunks {
+                // Mask valid Bulbul emotion/sound tags so translation never mutates prosody cues.
+                let mut masks: Vec<String> = Vec::new();
+                let masked = mask_bulbul_tags(&chunk, &mut masks);
                 let res = self
-                    .send_translate(&chunk, source_lang, target_lang, active_model, active_mode)
+                    .send_translate(&masked, source_lang, target_lang, active_model, active_mode)
                     .await;
                 let translated = match res {
                     Ok(out) => out,
@@ -269,7 +272,7 @@ impl SarvamCompanionClient {
                         active_model = "sarvam-translate:v1";
                         active_mode = None;
                         self.send_translate(
-                            &chunk,
+                            &masked,
                             source_lang,
                             target_lang,
                             active_model,
@@ -279,7 +282,7 @@ impl SarvamCompanionClient {
                     }
                     Err(e) => return Err(e),
                 };
-                para_out.push(translated);
+                para_out.push(unmask_bulbul_tags(&translated, &masks));
             }
             translated_parts.push(para_out.join(" "));
         }
@@ -968,6 +971,30 @@ impl SarvamCompanionClient {
     }
 }
 
+fn mask_bulbul_tags(input: &str, masks: &mut Vec<String>) -> String {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = R.get_or_init(|| {
+        regex::Regex::new(
+            r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout)>|\[(?:LAUGH|CRY|SIGH|COUGH)\]",
+        )
+        .unwrap()
+    });
+    re.replace_all(input, |caps: &regex::Captures| {
+        let idx = masks.len();
+        masks.push(caps[0].to_string());
+        format!("__BTAG_{idx}__")
+    })
+    .into_owned()
+}
+
+fn unmask_bulbul_tags(input: &str, masks: &[String]) -> String {
+    let mut out = input.to_string();
+    for (idx, tag) in masks.iter().enumerate() {
+        out = out.replace(&format!("__BTAG_{idx}__"), tag);
+    }
+    out
+}
+
 fn split_translate_chunks(trimmed: &str, max_chunk_chars: usize) -> Vec<String> {
     let mut slice_buf = String::new();
     let mut chunks = Vec::new();
@@ -1015,5 +1042,15 @@ mod tests {
         );
         let parsed: TranslateStyle = serde_json::from_str("\"code-mixed\"").unwrap();
         assert_eq!(parsed, TranslateStyle::CodeMixed);
+    }
+
+    #[test]
+    fn masks_and_restores_bulbul_tags_around_translation() {
+        let mut masks = Vec::new();
+        let masked = mask_bulbul_tags("<whisper>Hello world.</whisper> [LAUGH]", &mut masks);
+        assert!(!masked.contains("<whisper>"));
+        assert!(!masked.contains("[LAUGH]"));
+        let restored = unmask_bulbul_tags(&masked, &masks);
+        assert_eq!(restored, "<whisper>Hello world.</whisper> [LAUGH]");
     }
 }

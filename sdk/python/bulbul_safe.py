@@ -612,7 +612,7 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
 
     def _email_sub(m: re.Match[str]) -> str:
         _push_event(events, "normalize_email", m.group(0))
-        return f"{m.group(1)} at {m.group(2).replace('.', ' dot ')}"
+        return f"{m.group(1).replace('.', ' dot ')} at {m.group(2).replace('.', ' dot ')}"
 
     out = _EMAIL_RE.sub(_email_sub, out)
 

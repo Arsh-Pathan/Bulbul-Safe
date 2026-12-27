@@ -159,6 +159,19 @@ fn normalize_for_alignment(s: &str) -> String {
             out.push(' ');
         } else if c.is_ascii_uppercase() {
             out.push(c.to_ascii_lowercase());
+        } else if let Some(d) = match c {
+            '\u{0966}'..='\u{096F}' => Some((b'0' + (c as u32 - 0x0966) as u8) as char),
+            '\u{09E6}'..='\u{09EF}' => Some((b'0' + (c as u32 - 0x09E6) as u8) as char),
+            '\u{0A66}'..='\u{0A6F}' => Some((b'0' + (c as u32 - 0x0A66) as u8) as char),
+            '\u{0AE6}'..='\u{0AEF}' => Some((b'0' + (c as u32 - 0x0AE6) as u8) as char),
+            '\u{0B66}'..='\u{0B6F}' => Some((b'0' + (c as u32 - 0x0B66) as u8) as char),
+            '\u{0BE6}'..='\u{0BEF}' => Some((b'0' + (c as u32 - 0x0BE6) as u8) as char),
+            '\u{0C66}'..='\u{0C6F}' => Some((b'0' + (c as u32 - 0x0C66) as u8) as char),
+            '\u{0CE6}'..='\u{0CEF}' => Some((b'0' + (c as u32 - 0x0CE6) as u8) as char),
+            '\u{0D66}'..='\u{0D6F}' => Some((b'0' + (c as u32 - 0x0D66) as u8) as char),
+            _ => None,
+        } {
+            out.push(d);
         } else {
             out.push(c);
         }
@@ -513,6 +526,10 @@ mod tests {
         );
         assert!(!clean.flagged);
         assert_eq!(clean.status, "ok");
+
+        let indic = compute_wer_cer("परीक्षा २०२६ में १२ प्रश्न", "परीक्षा 2026 में 12 प्रश्न");
+        assert_eq!(indic.wer, 0.0);
+        assert_eq!(indic.cer, 0.0);
     }
 
     #[test]
