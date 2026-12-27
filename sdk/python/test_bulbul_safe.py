@@ -120,6 +120,10 @@ class TestBulbulSafeParity(unittest.TestCase):
             bs.sanitize_for_bulbul("Water boils at 100&deg;C.").text,
             "Water boils at 100 degrees Celsius.",
         )
+        url_amp = bs.sanitize_for_bulbul("Check https://example.com/pay?a=1&amp;b=2. Also [NCERT] &amp; [UPI] stay.")
+        self.assertIn("example dot com.", url_amp.text)
+        self.assertNotIn("b=2", url_amp.text)
+        self.assertIn("[NCERT] and [UPI]", url_amp.text)
 
     def test_verify_refinement_guardrails(self):
         orig = "The trans-\nformation cost Rs. 1,25,000 on 14/08/2026 near St. Xavier's."

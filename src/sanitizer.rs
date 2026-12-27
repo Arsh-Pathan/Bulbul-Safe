@@ -491,8 +491,18 @@ fn re_newlines() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"\n{3,}").unwrap())
 }
 
+fn re_url_amp() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"https?://[^\s<>"')]+"#).unwrap())
+}
+
 fn decode_entities(input: &str) -> (String, bool) {
-    let mut text = input.to_string();
+    // Keep query-string `&amp;` intact as `&` inside URLs before converting prose `&amp;` to " and ".
+    let mut text = re_url_amp()
+        .replace_all(input, |caps: &regex::Captures| {
+            caps[0].replace("&amp;", "&")
+        })
+        .into_owned();
     for (ent, val) in [
         ("&deg;", "°"),
         ("&le;", "≤"),
@@ -992,5 +1002,21 @@ mod tests {
 
         let deg = sanitize_for_bulbul("Water boils at 100&deg;C.", &SanitizeOptions::default());
         assert_eq!(deg.text, "Water boils at 100 degrees Celsius.");
+
+        let url_amp = sanitize_for_bulbul(
+            "Check https://example.com/pay?a=1&amp;b=2. Also [NCERT] &amp; [UPI] stay.",
+            &SanitizeOptions::default(),
+        );
+        assert!(
+            url_amp.text.contains("example dot com."),
+            "{}",
+            url_amp.text
+        );
+        assert!(!url_amp.text.contains("b=2"), "{}", url_amp.text);
+        assert!(
+            url_amp.text.contains("[NCERT] and [UPI]"),
+            "{}",
+            url_amp.text
+        );
     }
 }

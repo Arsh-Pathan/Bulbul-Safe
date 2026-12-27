@@ -20,7 +20,8 @@ Live testing against `POST /text-to-speech` and `/text-to-speech/stream` (`model
 |---|---|---|
 | In-flight concurrency cap | 5 parallel requests return 4 HTTP `200` and 1 HTTP `429` | AIMD concurrency limiter (cap `4`), shared cooldown outside the permit slot, RFC 9110 `Retry-After`, full-jitter backoff, and 3-state circuit breaker |
 | HTML & SSML readout | `<b>bold text</b> check.` speaks `"less than B, greater than..."` (`warnings: []`) | Entity-safe allowlist stripper preserving `x<y`, `vector<int>`, and `a \|\| b`; neutralizes `&lt;angry&gt;` so escaped input cannot inject prosody |
-| Unknown bracket tags | `A [CHUCKLE] B [YAWN] C.` transcribes as `"A chuckle, B, I."` (`warnings: []`) | Maps known aliases (`[CHUCKLE]` -> `[LAUGH]`), removes unknown vocal cues, preserves editorial brackets (`[sic]`, `[Note]`, `[1]`) |
+| Unknown bracket tags | `A [CHUCKLE] B [YAWN] C.` transcribes as `"A chuckle, B, I."` (`warnings: []`) | Maps known aliases (`[CHUCKLE]` -> `[LAUGH]`), removes explicit vocal cues while preserving acronyms (`[NCERT]`, `[UPI]`, `[CBSE]`) and editorial brackets (`[sic]`, `[Note]`, `[1]`) |
+| Guarded LLM refinement | Messy OCR, ambiguous `St.`/`no.`, and tables break regex-only pipelines | Optional `bulbul-safe refine` / `POST /api/refine` via `sarvam-105b-conversations` (`temperature: 0.0`) with deterministic number/tag/length/preamble guardrails and automatic fallback |
 | Hard PCM clipping | `<shout>` at `loudness=2.5` clipped `70` samples (`peak=1.0`, `warnings: []`) | Clamps `loudness <= 1.5` before synthesis, records raw peak / clipped count / 4x true-peak (`dBTP`), applies optional TPDF-dithered ceiling |
 | Unicode char ceiling | `500` Devanagari chars -> `200`; `501` chars -> `400` | Unicode scalar chunker with danda (`।`, `॥`), Urdu (`۔`), abbreviation, decimal, and tag-boundary guards (`440` pro / `2450` flash) |
 | Assamese routing | Raw `as-IN` returns `400` on `bulbul:v4-pro`; routing via `bn-IN` returns `200` | Resolves `kangkana_as_conversational` before rewriting `language_code` to `bn-IN` |
@@ -42,6 +43,7 @@ cp .env.example .env
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 python -m unittest discover -s sdk/python -v
+# 59+ tests green (43+ Rust unit, 8 Rust integration, 8 Python parity)
 ```
 
 ### Rust Library (`v0.4.0`)

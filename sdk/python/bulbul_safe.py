@@ -366,8 +366,11 @@ _ABBREV_WORDS = frozenset({
 })
 _PROSE_BRACKETS = frozenset({"sic", "note", "ref", "refs", "citation needed", "ed", "eds", "sic.", "a", "b", "c", "d"})
 _VOCAL_BRACKETS = frozenset({
-    "yawn", "sneeze", "cough", "applause", "music", "pause", "silence", "gasp",
-    "snort", "chuckle", "giggle", "groan", "grunt", "cheering", "laughter",
+    "yawn", "yawns", "yawning", "sneeze", "sneezes", "sneezing", "cough",
+    "applause", "clapping", "music", "pause", "silence", "beat", "gasp",
+    "gasps", "snort", "chuckle", "giggle", "groan", "grunt", "cheering",
+    "laughter", "whisper", "whispering", "shout", "shouting", "inhale",
+    "exhale", "clear throat", "clears throat", "snicker", "hmm", "sfx", "bgm",
 })
 _STEM_REPLACEMENTS = (
     ("≤", " less than or equal to "), ("≥", " greater than or equal to "),
@@ -778,7 +781,13 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_escaped_emotion_tag", "&lt;emotion&gt;")
         text = text_no_esc_emo
     # Decode HTML entities BEFORE stripping tags so `&lt;b&gt;` never becomes live `<b>`.
+    # Keep query-string `&amp;` as `&` inside URLs before converting prose `&amp;` to " and ".
     before = text
+    text = re.sub(
+        r"""https?://[^\s<>"')]+""",
+        lambda m: m.group(0).replace("&amp;", "&"),
+        text,
+    )
     text = text.replace("&amp;", " and ").replace("&nbsp;", " ")
     text = html.unescape(text)
     if text != before:
@@ -897,7 +906,8 @@ def sanitize_for_bulbul(
             snd = _SOUND_ALIASES[lower]
             _push_event(events, "map_sound_alias", f"{full} -> [{snd}]")
             return f"[{snd}]"
-        if inner.isupper() or lower in _VOCAL_BRACKETS or lower in _EMOTION_ALIASES:
+        # Explicit vocal allowlist so real acronyms like [NCERT], [UPI], [CBSE] survive.
+        if lower in _VOCAL_BRACKETS or lower in _EMOTION_ALIASES:
             _push_event(events, "strip_unknown_bracket_tag", full)
             return " "
         return full

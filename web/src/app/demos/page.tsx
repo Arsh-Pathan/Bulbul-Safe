@@ -131,6 +131,14 @@ interface PrismAnalysis {
   recommended_speaker: string;
 }
 
+interface RefineNote {
+  used_llm: boolean;
+  mode: string;
+  latency_ms: number;
+  fallback_reason?: string | null;
+  violations: Array<{ rule_id: string; detail: string }>;
+}
+
 export default function DemosPage() {
   const { authHeaders } = useTheme();
   const [activeId, setActiveId] = useState(SCENARIOS[0].id);
@@ -142,6 +150,10 @@ export default function DemosPage() {
   const [prismLoading, setPrismLoading] = useState(false);
   const [prism, setPrism] = useState<PrismAnalysis | null>(null);
   const [prismError, setPrismError] = useState("");
+
+  const [refineLoading, setRefineLoading] = useState(false);
+  const [refineNote, setRefineNote] = useState<RefineNote | null>(null);
+  const [refineError, setRefineError] = useState("");
 
   const [rawLoading, setRawLoading] = useState(false);
   const [rawRes, setRawRes] = useState<NarrateResponse | null>(null);
@@ -202,6 +214,9 @@ export default function DemosPage() {
     setPrismLoading(false);
     setPrism(null);
     setPrismError("");
+    setRefineLoading(false);
+    setRefineNote(null);
+    setRefineError("");
     setRawLoading(false);
     setRawRes(null);
     setRawError("");
@@ -381,6 +396,53 @@ export default function DemosPage() {
         if (bulbulSafe) setSafeLoading(false);
         else setRawLoading(false);
       }
+    }
+  };
+
+  const runRefine = async () => {
+    if (!draftInput.trim()) return;
+    setRefineLoading(true);
+    setRefineError("");
+    setRefineNote(null);
+    try {
+      const res = await fetch("/api/refine", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          text: draftInput,
+          language_code: scenario.lang,
+          mode: "spoken",
+          strict_numbers: true,
+        }),
+      });
+      const json = await parseJsonSafe<{
+        ok: boolean;
+        error?: string;
+        used_llm?: boolean;
+        mode?: string;
+        latency_ms?: number;
+        fallback_reason?: string | null;
+        violations?: Array<{ rule_id: string; detail: string }>;
+        refined_text?: string;
+      }>(res);
+      if (!res.ok || !json.ok || !json.refined_text) {
+        setRefineError(json.error || `HTTP ${res.status}`);
+        return;
+      }
+      setRefineNote({
+        used_llm: Boolean(json.used_llm),
+        mode: json.mode || "spoken",
+        latency_ms: json.latency_ms || 0,
+        fallback_reason: json.fallback_reason || null,
+        violations: json.violations || [],
+      });
+      if (json.used_llm) {
+        setDraftInput(json.refined_text);
+      }
+    } catch (err) {
+      setRefineError((err as Error).message);
+    } finally {
+      setRefineLoading(false);
     }
   };
 
@@ -643,6 +705,17 @@ export default function DemosPage() {
               </button>
               <button
                 type="button"
+                disabled={refineLoading}
+                onClick={runRefine}
+                className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {refineLoading ? "Refining..." : "Refine (LLM)"}
+                </span>
+              </button>
+              <button
+                type="button"
                 disabled={rawLoading}
                 onClick={() => runNarrate(false)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[var(--err-line)] bg-[var(--err-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--err)] cursor-pointer disabled:opacity-55"
@@ -676,6 +749,29 @@ export default function DemosPage() {
                 {Math.round(prism.domain_confidence * 100)}%) · STEM=
                 {Math.round(prism.needs_stem_prob * 100)}% · hazard=
                 {prism.hazard_level}/2 · speaker={prism.recommended_speaker}
+              </div>
+            )}
+
+            {refineError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--err-line)] bg-[var(--err-soft)] px-3.5 py-2.5 text-xs text-[var(--err)]"
+              >
+                {refineError}
+              </div>
+            )}
+
+            {refineNote && (
+              <div
+                className={`rounded-xl border px-3.5 py-2 font-mono-code text-[11px] ${
+                  refineNote.used_llm
+                    ? "border-[var(--sage-line)] bg-[var(--sage-soft)] text-[var(--sage)]"
+                    : "border-[var(--saffron-line)] bg-[var(--saffron-soft)] text-[var(--saffron)]"
+                }`}
+              >
+                {refineNote.used_llm
+                  ? `LLM Refine (${refineNote.mode}): accepted · ${refineNote.latency_ms} ms · 0 violations`
+                  : `LLM Refine (${refineNote.mode}): fallback (${refineNote.latency_ms} ms) — ${refineNote.fallback_reason}${refineNote.violations.length ? ` [${refineNote.violations.map((v) => v.rule_id).join(", ")}]` : ""}`}
               </div>
             )}
 
