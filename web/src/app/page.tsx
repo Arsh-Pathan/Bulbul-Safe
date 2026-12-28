@@ -845,9 +845,8 @@ export default function ReaderPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35 }}
         className="flex flex-col items-center text-center"
       >
         <IndianFlourish className="mb-2 h-6 w-36 text-[#2b3158]/60 [body.high-contrast_&]:text-[#facc15] [body.high-contrast_&]:opacity-100" />
@@ -887,9 +886,8 @@ export default function ReaderPage() {
       </motion.div>
 
       <motion.section
-        initial={{ opacity: 0, y: 16 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, delay: 0.06 }}
         className="studio-card mt-8 overflow-hidden rounded-3xl"
         aria-label="DrishtiBook studio"
       >
@@ -1194,7 +1192,7 @@ export default function ReaderPage() {
                     className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono-code text-xs font-semibold border cursor-pointer transition-colors ${
                       safeMode
                         ? "bg-[var(--sage-soft)] border-[var(--sage-line)] text-[var(--sage)]"
-                        : "bg-[var(--err-soft)] border-[var(--err-line)] text-[var(--err)]"
+                        : "bg-red-50 border-red-400 text-red-700 [body.high-contrast_&]:bg-[#3b0000] [body.high-contrast_&]:border-[#f87171] [body.high-contrast_&]:text-[#f87171]"
                     }`}
                   >
                     {safeMode ? (
@@ -1510,6 +1508,45 @@ export default function ReaderPage() {
                           </a>
                         )}
                       </div>
+                    </div>
+
+                    {/* Compact Bulbul Safe Guard Summary directly in Listen tab */}
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono-code text-[11px] font-semibold text-[var(--ink)]">
+                          {narration.bulbul_safe === false ? "Raw Mode (No Guards)" : "Bulbul Safe Guard Summary"}
+                        </span>
+                        {narration.clipping && (
+                          <span className="font-mono-code text-[11px] text-[var(--muted)]">
+                            {narration.clipping.lufs != null ? `${narration.clipping.lufs.toFixed(1)} LUFS` : ""}
+                            {narration.clipping.true_peak_dbtp != null ? ` · ${narration.clipping.true_peak_dbtp.toFixed(1)} dBTP` : ""}
+                            {` · clipped ${postClipped}`}
+                            {rawClipped > 0 && rawClipped !== postClipped ? ` (raw ${rawClipped})` : ""}
+                          </span>
+                        )}
+                      </div>
+                      {(narration.repairs?.length ?? 0) > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {narration.repairs!.slice(0, 6).map((r, i) => (
+                            <span
+                              key={i}
+                              className="rounded-full border border-[var(--indigo-line)] bg-[var(--indigo-soft)] px-2 py-0.5 font-mono-code text-[10px] text-[var(--indigo)]"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {narration.sanitized_text && (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer text-[11px] text-[var(--muted)] hover:text-[var(--ink)]">
+                            View sanitized text sent to bulbul:v4-pro
+                          </summary>
+                          <div className="mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--surface-prose)] p-2.5 font-mono-code text-[11px] text-[var(--ink)]">
+                            {narration.sanitized_text}
+                          </div>
+                        </details>
+                      )}
                     </div>
 
                     {chunks.length > 1 && (

@@ -348,7 +348,17 @@ fn shared_parity_fixture_passes_in_rust() {
     let fixture: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
     for case in fixture["sanitize_cases"].as_array().unwrap() {
-        let out = sanitize_for_bulbul(case["input"].as_str().unwrap(), &SanitizeOptions::default());
+        let lang = case
+            .get("lang")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let out = sanitize_for_bulbul(
+            case["input"].as_str().unwrap(),
+            &SanitizeOptions {
+                language_code: lang,
+                ..Default::default()
+            },
+        );
         for needle in case["must_contain"].as_array().unwrap() {
             assert!(
                 out.text.contains(needle.as_str().unwrap()),
@@ -548,5 +558,76 @@ async fn prism_ranked_fallback_and_saaras_mode_wiring() {
     assert!(
         raw.contains("verbatim"),
         "missing mode field in multipart: {raw}"
+    );
+}
+
+#[cfg(feature = "companion")]
+#[tokio::test]
+async fn dictate_and_translate_sticky_fallback_work() {
+    use bulbul_safe::TranslateStyle;
+    let translate_models = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let tm_ref = translate_models.clone();
+
+    let app = Router::new()
+        .route(
+            "/v2/dictate",
+            post(|| async {
+                Json(json!({
+                    "text": "Today we study physics.",
+                    "transcript": "uh today we study physics",
+                    "language_code": "en-IN",
+                    "model": "dictate-v1",
+                    "request_id": "dict_mock_1",
+                    "corrections": [{"from": "uh ", "to": ""}]
+                }))
+            }),
+        )
+        .route(
+            "/translate",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let tm = tm_ref.clone();
+                async move {
+                    let model = body["model"].as_str().unwrap_or("").to_string();
+                    tm.lock().await.push(model.clone());
+                    if model == "mayura:v1" {
+                        (StatusCode::BAD_REQUEST, "language not supported").into_response()
+                    } else {
+                        Json(json!({ "translated_text": "नमस्कार दोस्त" })).into_response()
+                    }
+                }
+            }),
+        );
+
+    let base_url = spawn_mock(app).await;
+    let client = SarvamCompanionClient::with_base_url("mock_key", base_url).unwrap();
+
+    let dict = client
+        .dictate(
+            b"fake-audio".to_vec(),
+            "d.webm",
+            "audio/webm",
+            Some("en-IN"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dict.text, "Today we study physics.");
+    assert_eq!(dict.corrections.len(), 1);
+
+    let t1 = client
+        .translate_with_style(
+            "Hello friend\n\nHello again",
+            "en-IN",
+            "as-IN",
+            TranslateStyle::CodeMixed,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1, "नमस्कार दोस्त\n\nनमस्कार दोस्त");
+    // Sticky fallback across paragraphs within a call: mayura:v1 -> sarvam-translate:v1, then straight to sarvam-translate:v1.
+    let seen = translate_models.lock().await.clone();
+    assert_eq!(
+        seen,
+        vec!["mayura:v1", "sarvam-translate:v1", "sarvam-translate:v1"]
     );
 }

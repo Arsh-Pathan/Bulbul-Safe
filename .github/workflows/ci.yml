@@ -27,6 +27,10 @@ jobs:
         run: cargo test --all-targets
       - name: Build release CLI
         run: cargo build --release --bin bulbul-safe
+      - name: Smoke-test README Judge Checklist commands
+        run: |
+          ./target/release/bulbul-safe speak --text "<b>Tip:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN]" --dry-run --json > /dev/null
+          ./target/release/bulbul-safe sanitize --text "வெப்பநிலை 100°C, விலை ₹500." --lang ta-IN > /dev/null
 
   python:
     runs-on: ubuntu-latest

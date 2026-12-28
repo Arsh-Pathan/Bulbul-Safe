@@ -26,9 +26,11 @@ Live deployment: [`https://bulbul-safe.code-host.online`](https://bulbul-safe.co
 - **224-Voice Preview (`POST /api/preview-voice`):** Audition any validated `bulbul:v4-pro` speaker before synthesizing a full chapter.
 - **Warm Paper & High Contrast Modes:** Optional ivory reading pages, adjustable text size (`A-` / `A+`), and `#000`/`#fff`/`#facc15` high-contrast mode.
 - **Offline Study Pack (`.html`):** Exports a single self-contained HTML file with embedded WAV audio, sanitized text, and generated notes/flashcards.
-- **Voice & Text Doubt Q&A (`POST /api/doubt`):** Push-to-talk recording (`saaras:v3`) or typed question answered from the chapter (`sarvam-105b`) and spoken back.
-- **Keyboard Shortcuts:** `Space` (Play/Pause), `J`/`L` (Prev/Next page), `M` (Voice Doubt mic), `H` (High Contrast).
-- **Operational Safeguards:** Shared `BulbulSafeClient` with bounded FIFO `SessionCache` (64 keys), aligned `10 MiB` upload / `15 MiB` body limits, upstream HTTP status forwarding, and a `12,000`-character chapter cap.
+- **Voice & Text Doubt Q&A (`POST /api/doubt`):** Push-to-talk recording (`saaras:v3`) or typed question with Token Factory `embeddinggemma-2` paragraph retrieval, answered from the chapter (`sarvam-105b`) and spoken back.
+- **Sarvam Prism Auto-Director (`POST /api/prism-analyze`):** Classifies domain, STEM density, and TTS hazard risk (with ranked regional voice fallback and 1-click **Run Guarded Refine** on high risk).
+- **Voice Dictation (`POST /api/dictate`):** Appends cleaned speech directly into the chapter editor via `dictate-v1`.
+- **Guarded LLM Refine (`POST /api/refine`):** Optional `sarvam-105b-conversations` pre-flight cleanup gated by deterministic numeric/tag/length verification.
+- **Per-IP Rate Limiting & Safeguards:** Shared `BulbulSafeClient`, bounded FIFO `SessionCache` (64 keys), 30 req/min rate limit across all paid endpoints on the default server key, raw-mode semaphore cap (`4`), aligned `10 MiB` upload / `15 MiB` body limits, and a `12,000`-character chapter cap.
 
 ## Routes
 - `/` — Bulbul Safe hero & DrishtiBook reader

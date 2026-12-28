@@ -459,7 +459,7 @@ fn starts_with_emotion(chunk: &str) -> Option<String> {
 /// for `bulbul:v4-flash`, default `440` for `bulbul:v4-pro`).
 pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
     let max_chars = opts.max_chars.clamp(60, 2450);
-    let tag_reserve = if opts.carry_emotion { 24 } else { 0 };
+    let tag_reserve = if opts.carry_emotion { 28 } else { 0 };
     let effective_max = max_chars.saturating_sub(tag_reserve).max(40);
 
     let units: Vec<Unit> = split_sentences(text)
@@ -521,12 +521,12 @@ pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
         }
 
         let leading = starts_with_emotion(&raw.text);
-        let chunk = if opts.carry_emotion
+        let mut chunk = if opts.carry_emotion
             && leading.is_none()
             && let Some(active) = stack.last()
             && !raw.text.trim_start().starts_with(&format!("</{active}>"))
         {
-            format!("<{active}> {}", raw.text)
+            format!("<{active}>{}", raw.text.trim_start())
         } else {
             raw.text.clone()
         };
@@ -534,6 +534,12 @@ pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
             .or_else(|| stack.last().cloned())
             .unwrap_or_else(|| "neutral".to_string());
         update_emotion_stack(&raw.text, &mut stack);
+        if opts.carry_emotion
+            && let Some(active) = stack.last()
+            && !chunk.trim_end().ends_with(&format!("</{active}>"))
+        {
+            chunk.push_str(&format!("</{active}>"));
+        }
         let chars = chunk.chars().count();
         result.push(TextChunk {
             index: result.len(),

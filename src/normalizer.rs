@@ -33,7 +33,9 @@ fn re_tag_mask() -> &'static Regex {
 
 fn re_url() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)]*)?").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r#"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"']*)?"#).unwrap()
+    })
 }
 
 fn re_email() -> &'static Regex {
@@ -44,7 +46,15 @@ fn re_email() -> &'static Regex {
 fn re_otp() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b").unwrap()
+        Regex::new(r"(?i)\b(OTP|PIN|code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b").unwrap()
+    })
+}
+
+fn re_ifsc() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)\b(IFSC(?:\s*code)?)\s*(is\s+)?(?::|-)?\s*([A-Z]{4}0[A-Z0-9]{6})\b")
+            .unwrap()
     })
 }
 
@@ -63,7 +73,7 @@ fn re_date() -> &'static Regex {
 
 fn re_percent() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?)\s*%").unwrap())
+    R.get_or_init(|| Regex::new(r"([0-9]+(?:\.[0-9]+)?)\s*%").unwrap())
 }
 
 fn re_abbrev() -> &'static Regex {
@@ -353,7 +363,7 @@ pub fn normalize_indic_text_for_lang(input: &str, language_code: Option<&str>) -
             .into_owned();
     }
 
-    // Protected identifiers (OTP / PIN / code) -> spaced digits, preserving "is"
+    // Protected identifiers (OTP / PIN / code / IFSC) -> spaced characters, preserving "is"
     text = re_otp()
         .replace_all(&text, |caps: &regex::Captures| {
             let label = &caps[1];
@@ -365,6 +375,20 @@ pub fn normalize_indic_text_for_lang(input: &str, language_code: Option<&str>) -
                 .join(" ");
             push_event(&mut events, "normalize_otp_digits", caps[0].to_string());
             format!("{label} {is_part}{digits}")
+        })
+        .into_owned();
+    text = re_ifsc()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let label = &caps[1];
+            let is_part = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let code = caps[3]
+                .to_ascii_uppercase()
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            push_event(&mut events, "normalize_ifsc_code", caps[0].to_string());
+            format!("{label} {is_part}{code}")
         })
         .into_owned();
 
@@ -383,7 +407,7 @@ pub fn normalize_indic_text_for_lang(input: &str, language_code: Option<&str>) -
                     .map(|m| m.as_str().to_lowercase())
                     .unwrap_or_default();
                 let spoken = if lang == NormLang::Hindi {
-                    let num_display = raw_num.as_str();
+                    let num_display = &caps[1];
                     if !unit.is_empty() {
                         let unit_hi = match unit.as_str() {
                             "cr" | "crore" | "crores" => "करोड़",

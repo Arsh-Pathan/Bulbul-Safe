@@ -1,10 +1,13 @@
 //! DrishtiBook: reference accessible book reader demo built on the `bulbul-safe` Rust crate.
 //!
 //! Also serves:
-//! - `/docs`: `bulbul-safe` documentation, live `/api/sandbox` inspector, and 10-probe audit explorer
-//! - `/demo`: inline demo video page streaming the `v0.4.0` GitHub Release MP4
+//! - `/demos`: Interactive Raw OFF vs Guarded ON A/B showcase (6 workloads)
+//! - `/sandbox`: Live zero-key sanitizer, language-aware Indic normalizer, and chunker inspector
+//! - `/docs`: `bulbul-safe` documentation and `GET /api/audit-evidence` 10-probe explorer
+//! - `/demo`: Inline YouTube walkthrough player with MP4 download link
 //! - `/api/health`, `/api/voices`, `/api/sandbox`, `/api/audit-evidence`, `/api/parse-document`,
-//!   `/api/preview-voice`, `/api/narrate`, `/api/study-aid`, `/api/doubt`
+//!   `/api/preview-voice`, `/api/narrate`, `/api/study-aid`, `/api/doubt`, `/api/prism-analyze`,
+//!   `/api/dictate`, `/api/refine`
 
 use axum::{
     Json, Router,
@@ -444,7 +447,7 @@ async fn health(State(st): State<AppState>) -> Json<HealthResp> {
         products: [
             "bulbul:v4-pro",
             "sarvam-prism",
-            "token-factory (v2 chat + embeddinggemma-2)",
+            "token-factory (embeddinggemma-2)",
             "dictate-v1",
             "doc-ai:parse",
             "mayura:v1 + sarvam-translate:v1",
@@ -523,6 +526,7 @@ async fn parse_document(
     headers: HeaderMap,
     Json(req): Json<ParseDocReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.enforce_default_key_rate_limit(&headers).await?;
     let started = Instant::now();
     let companion = st.resolve_companion(&headers).await?;
     let b64 = req.file_base64.trim();
@@ -791,8 +795,8 @@ async fn narrate(
             strict_numbers: true,
         };
         let refine_san_opts = SanitizeOptions {
-            normalize_textbook: req.normalize_textbook,
-            normalize_indic: req.normalize_textbook,
+            normalize_textbook: !should_translate && req.normalize_textbook,
+            normalize_indic: !should_translate && req.normalize_textbook,
             language_code: Some(req.source_lang.clone()),
             ..Default::default()
         };
@@ -888,6 +892,7 @@ async fn preview_voice(
     headers: HeaderMap,
     Json(req): Json<PreviewVoiceReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.enforce_default_key_rate_limit(&headers).await?;
     let client = st.resolve_bulbul_client(&headers).await?;
     let sample = match req.language_code.as_str() {
         "hi-IN" => "हेलो! मैं DrishtiBook reader हूँ। आज का chapter सुनने के लिए ready हैं?",
@@ -952,6 +957,7 @@ async fn study_aid(
         ));
     }
 
+    st.enforce_default_key_rate_limit(&headers).await?;
     let companion = st.resolve_companion(&headers).await?;
     let safe_lang = validate_lang_code(&req.language_code);
     let register_note = if req.translation_style != "formal" && safe_lang == "hi-IN" {
@@ -968,7 +974,7 @@ async fn study_aid(
     );
 
     let raw = companion
-        .chat(&sys, &req.text, 1200)
+        .chat_with_options(&sys, &req.text, 1200, 0.2, true)
         .await
         .map_err(|e| err_json(map_bulbul_status(&e), e.to_string()))?;
 
@@ -993,6 +999,7 @@ async fn doubt(
             format!("Chapter exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
+    st.enforce_default_key_rate_limit(&headers).await?;
 
     let companion = st.resolve_companion(&headers).await?;
     let safe_lang = validate_lang_code(&req.language_code);
@@ -1185,6 +1192,7 @@ async fn prism_analyze(
             format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
+    st.enforce_default_key_rate_limit(&headers).await?;
     let safe_lang = validate_lang_code(&req.language_code);
     let companion = st.resolve_companion(&headers).await?;
     let analysis = companion
@@ -1207,6 +1215,7 @@ async fn dictate_audio(
     if b64.is_empty() {
         return Err(err_json(StatusCode::BAD_REQUEST, "Audio payload is empty."));
     }
+    st.enforce_default_key_rate_limit(&headers).await?;
     let audio_bytes = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| {

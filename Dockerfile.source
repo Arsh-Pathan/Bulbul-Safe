@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config ca-c
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY fixtures ./fixtures
-COPY examples/drishtibook/main.rs ./examples/drishtibook/main.rs
+COPY examples ./examples
 ENV CARGO_BUILD_JOBS=1
 ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 ENV CARGO_PROFILE_RELEASE_LTO=false

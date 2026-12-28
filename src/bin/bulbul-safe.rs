@@ -32,7 +32,7 @@ USAGE:
   bulbul-safe parse <file.pdf|.png|.jpg|.webp> [--lang en-IN] [--out extracted.txt]
   bulbul-safe voices [--lang mr] [--domain narration] [--search shubh] [--json]
   bulbul-safe sync-voices [--base-url URL] [--json]
-  bulbul-safe sanitize ("<text>" | --text "...") [--no-normalize] [--json]
+  bulbul-safe sanitize ("<text>" | --text "...") [--lang en-IN] [--no-normalize] [--no-stem] [--strip-tags] [--json]
   bulbul-safe refine ("<text>" | --text "..." | <file> | -) [--mode clean-ocr|spoken|hinglish|table-to-prose] [--lang en-IN] [--json]
 
 SPEAK OPTIONS:
@@ -711,12 +711,20 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
     };
 
     if let Some(ref d) = out_dir {
-        let _ = fs::write(
-            d.join("report.json"),
-            serde_json::to_string_pretty(&report).unwrap(),
-        );
-        let _ = fs::write(d.join("report.junit.xml"), report_to_junit_xml(&report));
-        let _ = fs::write(d.join("report.md"), report_to_markdown(&report));
+        for (name, content) in [
+            (
+                "report.json",
+                serde_json::to_string_pretty(&report).unwrap(),
+            ),
+            ("report.junit.xml", report_to_junit_xml(&report)),
+            ("report.md", report_to_markdown(&report)),
+        ] {
+            let path = d.join(name);
+            if let Err(e) = fs::write(&path, content) {
+                eprintln!("Failed to write {}: {e}", path.display());
+                process::exit(1);
+            }
+        }
         if !as_json {
             println!(
                 "Wrote report.json, report.junit.xml, report.md in {}",
@@ -1349,7 +1357,7 @@ async fn main() {
         "sanitize" => {
             let (pos, flags, bools) = parse_strict_args(
                 tail,
-                &["text"],
+                &["text", "lang"],
                 &["no-normalize", "no-stem", "strip-tags", "json"],
             )
             .unwrap_or_else(|e| {
@@ -1366,7 +1374,14 @@ async fn main() {
                 language_code: flags.get("lang").cloned(),
             };
             let res = sanitize_for_bulbul(&input, &opts);
-            println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            if bools.contains("json") {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            } else {
+                println!("{}", res.text);
+                if !res.repairs.is_empty() {
+                    eprintln!("Applied: {}", res.repairs.join(", "));
+                }
+            }
         }
         "parse" => {
             let (pos, flags, bools) =
@@ -1668,6 +1683,11 @@ async fn main() {
                 .get("out")
                 .cloned()
                 .unwrap_or_else(|| format!("output.{codec}"));
+            let explicit_pause_override = if flags.contains_key("pause-sec") {
+                Some(pause_sec.max(0.0))
+            } else {
+                None
+            };
             let opts = SpeakOptions {
                 model: flags
                     .get("model")
@@ -1683,6 +1703,7 @@ async fn main() {
                 output_audio_codec: codec.clone(),
                 dict_id: flags.get("dict-id").cloned(),
                 pause_sec,
+                pause_override_sec: explicit_pause_override,
                 max_chars,
                 sanitize: sanitize_opts,
                 use_crossfade: !bools.contains("no-crossfade"),

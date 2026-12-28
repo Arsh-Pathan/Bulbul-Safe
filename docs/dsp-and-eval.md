@@ -28,11 +28,11 @@ Standard sample-peak checks miss intersample peaks produced by DAC reconstructio
 
 ## 4. Silence Trim, Zero-Crossing & Hann Crossfade
 
-When `use_crossfade: true` and `pause_sec == 0.0` (the default):
+When `use_crossfade: true` (the default):
 1. Excess leading/trailing silence below `-52 dBFS` is trimmed while preserving short natural margins.
 2. Splice points snap to the nearest zero-crossing to avoid DC step clicks.
-3. Adjacent chunks overlap with a `15 ms` raised-cosine Hann crossfade (`w(n) = 0.5 * (1 - cos(2*pi*n / (N - 1)))`).
-4. Punctuation-aware pauses are inserted based on `BoundaryKind` (`Clause`, `Sentence`, `Paragraph`).
+3. With default `pause_override_sec: None` (`pause_sec: 0.0`), punctuation-aware silence gaps (`Clause`: 120 ms, `Sentence`: 260 ms, `Paragraph`: 500 ms) are inserted with 5 ms Hann fade-out/fade-in edges.
+4. When `pause_override_sec: Some(0.0)` (or `--pause-sec 0` on the CLI) is passed, adjacent chunks overlap directly with a `15 ms` raised-cosine Hann crossfade (`w(n) = 0.5 * (1 - cos(2*pi*n / (N - 1)))`).
 
 ## 5. Loudness Normalization & TPDF Dither
 

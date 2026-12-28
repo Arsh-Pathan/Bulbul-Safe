@@ -59,7 +59,7 @@ fn main() {
     // 4. Baseline vs candidate regression diff + JUnit XML emitter.
     let baseline = EvalReport {
         suite: "golden_tts_suite".into(),
-        version: "v0.4.0".into(),
+        version: "v0.4.1".into(),
         timestamp: "2026-12-26T00:00:00Z".into(),
         total_cases: 1,
         passed_cases: 1,

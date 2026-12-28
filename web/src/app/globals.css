@@ -218,6 +218,19 @@ body.high-contrast .sarvam-aura {
   body.high-contrast .input-surface:focus {
     box-shadow: 0 0 0 2px #38bdf8;
   }
+  body.high-contrast select,
+  body.high-contrast option,
+  body.high-contrast textarea,
+  body.high-contrast input {
+    background-color: #000000;
+    color: #ffffff;
+  }
+  body.high-contrast header a {
+    color: #ffffff;
+  }
+  body.high-contrast header a[aria-current="page"] {
+    color: #000000;
+  }
 
   .no-scrollbar {
     scrollbar-width: none;

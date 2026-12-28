@@ -60,6 +60,26 @@
       "input": "क a | b",
       "must_contain": ["क a | b"],
       "must_not_contain": ["।"]
+    },
+    {
+      "id": "mixed_delimiter_and_escaped_paren_blocked",
+      "input": "&lt;angry>hi&lt;/angry> &#91;LAUGH] &#40;whispering&#41; ok.",
+      "must_contain": ["hi", "ok."],
+      "must_not_contain": ["<angry>", "[LAUGH]", "<whisper>"]
+    },
+    {
+      "id": "hindi_lang_aware_normalization",
+      "lang": "hi-IN",
+      "input": "तापमान 100°C, कीमत ₹1,25,000 और 12%.",
+      "must_contain": ["डिग्री सेल्सियस", "1,25,000 रुपये", "12 प्रतिशत"],
+      "must_not_contain": ["rupees", "Celsius", "percent"]
+    },
+    {
+      "id": "tamil_lang_aware_passthrough",
+      "lang": "ta-IN",
+      "input": "தமிழ் &amp; 100°C, விலை ₹500.",
+      "must_contain": ["தமிழ் & 100°C", "₹500"],
+      "must_not_contain": [" and ", "rupees", "Celsius"]
     }
   ],
   "chunk_cases": [

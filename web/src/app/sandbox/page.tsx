@@ -186,11 +186,11 @@ export default function SandboxPage() {
             </select>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={normalizeIndic} onChange={(e) => setNormalizeIndic(e.target.checked)} />
-              Indic TN
+              Indic TN (en/hi)
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={normalizeTextbook} onChange={(e) => setNormalizeTextbook(e.target.checked)} />
-              STEM
+              STEM (en/hi)
             </label>
             <label
               className="inline-flex items-center gap-1.5 cursor-pointer"
@@ -199,6 +199,11 @@ export default function SandboxPage() {
               <input type="checkbox" checked={carryEmotion} onChange={(e) => setCarryEmotion(e.target.checked)} />
               Carry emotion
             </label>
+            {!lang.startsWith("en") && !lang.startsWith("hi") && (
+              <span className="w-full text-[11px] text-[var(--muted)]">
+                Regional passthrough ({lang}): preserves native script without injecting English words.
+              </span>
+            )}
           </div>
         </div>
 

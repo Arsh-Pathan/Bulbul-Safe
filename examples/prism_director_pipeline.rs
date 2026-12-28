@@ -19,7 +19,7 @@ use bulbul_safe::{
 const SAMPLES: &[(&str, &str, &str)] = &[
     (
         "JEE Physics Note",
-        "hi-IN",
+        "en-IN",
         "<b>Exam Tip:</b> Work done is W = F × d. Kinetic energy KE = 1/2 mv^2, so doubling speed gives ≥ 4× energy at 100°C.",
     ),
     (
@@ -42,7 +42,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if !live {
         for (label, lang, text) in SAMPLES {
-            let san = sanitize_for_bulbul(text, &SanitizeOptions::default());
+            let san = sanitize_for_bulbul(
+                text,
+                &SanitizeOptions {
+                    language_code: Some((*lang).to_string()),
+                    ..Default::default()
+                },
+            );
             let chunks = chunk_text(
                 &san.text,
                 &ChunkOptions {

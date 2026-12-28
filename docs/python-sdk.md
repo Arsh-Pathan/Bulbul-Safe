@@ -46,7 +46,7 @@ async def main():
     res = await client.speak(
         "<b>Note:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] Water boils at 100&deg;C.",
         SpeakOptions(
-            language_code="as-IN",
+            language_code="en-IN",
             loudness=2.2,
             use_crossfade=True,
             target_lufs=-16.0,

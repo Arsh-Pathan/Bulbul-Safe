@@ -377,7 +377,7 @@ fn re_escaped_emotion_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+            r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
         )
         .unwrap()
     })
@@ -386,7 +386,16 @@ fn re_escaped_sound_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+            r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+        )
+        .unwrap()
+    })
+}
+fn re_escaped_paren_dir() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
         )
         .unwrap()
     })
@@ -517,8 +526,16 @@ fn re_named_entity() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"&([A-Za-z]{2,8});").unwrap())
 }
 
-fn decode_entities(input: &str) -> (String, bool) {
-    // Keep query-string `&amp;` intact as `&` inside URLs before converting prose `&amp;` to " and ".
+fn decode_entities(input: &str, language_code: Option<&str>) -> (String, bool) {
+    let lc = language_code.unwrap_or("en-IN").trim().to_ascii_lowercase();
+    let amp_word = if lc.is_empty() || lc.starts_with("en") {
+        " and "
+    } else if lc.starts_with("hi") {
+        " और "
+    } else {
+        " & "
+    };
+    // Keep query-string `&amp;` intact as `&` inside URLs before converting prose `&amp;`.
     let mut text = re_url_amp()
         .replace_all(input, |caps: &regex::Captures| {
             caps[0].replace("&amp;", "&").replace("&AMP;", "&")
@@ -550,9 +567,11 @@ fn decode_entities(input: &str) -> (String, bool) {
                 "hellip" => "...",
                 "lbrack" => "[",
                 "rbrack" => "]",
+                "lpar" => "(",
+                "rpar" => ")",
                 "lt" => "<",
                 "gt" => ">",
-                "amp" => " and ",
+                "amp" => amp_word,
                 _ => return caps[0].to_string(),
             }
             .to_string()
@@ -623,7 +642,8 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     let before_esc_emo = text.clone();
     text = re_escaped_emotion_tag()
         .replace_all(&text, |caps: &regex::Captures| {
-            let name = caps[1].to_lowercase();
+            let raw_name = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+            let name = raw_name.to_lowercase();
             if VALID_EMOTION_TAGS.contains(&name.as_str())
                 || map_emotion_alias(&name).is_some()
                 || map_sound_alias(&name).is_some()
@@ -640,8 +660,9 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     let before_esc_snd = text.clone();
     text = re_escaped_sound_tag()
         .replace_all(&text, |caps: &regex::Captures| {
-            let name = caps[1].to_lowercase();
-            let upper = caps[1].to_uppercase();
+            let raw_name = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+            let name = raw_name.to_lowercase();
+            let upper = raw_name.to_uppercase();
             if VALID_SOUND_TAGS.contains(&upper.as_str())
                 || map_sound_alias(&name).is_some()
                 || is_likely_vocal_bracket(&upper)
@@ -655,7 +676,31 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     if text != before_esc_snd {
         push_event(&mut events, "strip_escaped_sound_tag", "&#91;SOUND&#93;");
     }
-    let (decoded, ent_changed) = decode_entities(&text);
+    let before_esc_paren = text.clone();
+    text = re_escaped_paren_dir()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let key = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .unwrap()
+                .as_str()
+                .trim()
+                .to_lowercase();
+            if map_paren_direction(&key).is_some() {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    if text != before_esc_paren {
+        push_event(
+            &mut events,
+            "strip_escaped_paren_direction",
+            "&#40;direction&#41;",
+        );
+    }
+    let (decoded, ent_changed) = decode_entities(&text, opts.language_code.as_deref());
     if ent_changed {
         push_event(&mut events, "decode_html_entities", "HTML entities");
         text = decoded;
@@ -676,8 +721,21 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
 
     // 4. Replace fenced code blocks (multi-line and single-line)
     let before_code = text.clone();
+    let code_placeholder = {
+        let lc = opts
+            .language_code
+            .as_deref()
+            .unwrap_or("en-IN")
+            .trim()
+            .to_ascii_lowercase();
+        if lc.is_empty() || lc.starts_with("en") {
+            " code block omitted. "
+        } else {
+            " "
+        }
+    };
     text = re_code_fence()
-        .replace_all(&text, " code block omitted. ")
+        .replace_all(&text, code_placeholder)
         .into_owned();
     if text != before_code {
         push_event(&mut events, "replace_code_fence", "code fence");

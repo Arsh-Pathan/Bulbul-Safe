@@ -35,7 +35,7 @@ class TestBulbulSafeParity(unittest.TestCase):
     def test_shared_parity_fixture(self):
         data = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
         for case in data["sanitize_cases"]:
-            out = bs.sanitize_for_bulbul(case["input"])
+            out = bs.sanitize_for_bulbul(case["input"], language_code=case.get("lang"))
             for needle in case["must_contain"]:
                 self.assertIn(needle, out.text, case["id"])
             for bad in case["must_not_contain"]:
@@ -139,6 +139,27 @@ class TestBulbulSafeParity(unittest.TestCase):
 
         trunc = bs.verify_refinement("यह अध्याय 2026 की परीक्षा के लिए बहुत महत्वपूर्ण है और इसमें 12 प्रश्न हैं।", "यह अध्याय 2026 की।")
         self.assertTrue(any(v.rule_id == "length_ratio_out_of_bounds" for v in trunc))
+
+        # List numbers must NOT merge into 100200, and minus signs must be preserved
+        merged = bs.verify_refinement("Paid 100, 200.", "Paid 100200.")
+        self.assertTrue(any(v.rule_id == "number_missing_or_altered" for v in merged), merged)
+        sign_flip = bs.verify_refinement("Temp is -5°C.", "Temp is 5°C.")
+        self.assertTrue(any(v.rule_id == "number_missing_or_altered" for v in sign_flip), sign_flip)
+
+        # Streaming WAV with data_len == 0 placeholder must preserve PCM samples
+        raw_samples = struct.pack("<100h", *([10000] * 100))
+        sr, ch, bps = 22050, 1, 16
+        stream_wav = (
+            b"RIFF" + struct.pack("<I", 36) + b"WAVEfmt "
+            + struct.pack("<IHHIIHH", 16, 1, ch, sr, sr * ch * 2, ch * 2, bps)
+            + b"data" + struct.pack("<I", 0) + raw_samples
+        )
+        srep = bs.inspect_wav_clipping(stream_wav)
+        self.assertGreater(srep.peak, 0.2)
+
+        # Client context manager / close works cleanly
+        with bs.BulbulSafeClient("mock") as tmp_client:
+            self.assertIsNotNone(tmp_client)
 
         # Oversized unknown angle token + Indic grapheme safety + empty close tag
         huge_tok = "<" + ("a" * 600) + ">"

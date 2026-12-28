@@ -1,14 +1,14 @@
 """Stdlib-only Python SDK and evaluation helpers for Sarvam AI bulbul:v4-pro TTS.
 
-Matches the Rust `bulbul-safe` v0.4.0 core using only the Python standard library:
+Matches the Rust `bulbul-safe` v0.4.1 core using only the Python standard library:
 - 224 verified Pro speaker IDs across English + 11 Indian languages
 - Entity-before-strip HTML/SSML/Markdown sanitizer (preserves math `<`/`>`, `||`, `[sic]`)
-- Indian numbering (lakh/crore), INR currency, DD/MM/YYYY date, OTP, URL, and danda normalizer
+- Language-aware Indian numbering, INR currency, DD/MM/YYYY date, OTP, URL, and danda normalizer
 - Unicode-safe sentence/clause/token chunker with tag-reserve, abbreviation guards, and tag stack
-- Real `/text-to-speech/stream` support and persistent HTTP/HTTPS connection pooling
+- `/text-to-speech/stream` endpoint mode (buffered body) and persistent HTTP/HTTPS connection pooling
 - AIMD adaptive concurrency limiter, shared cooldown outside slot, RFC 9110 Retry-After,
   3-state circuit breaker, and sibling task cancellation on error
-- Pure-stdlib ITU-R BS.1770-4 loudness (LUFS), edge-silence trim, and Hann crossfade stitching
+- Pure-stdlib ungated K-weighted LUFS estimate and Hann crossfade stitching (full BS.1770-4 gated LUFS, 4x dBTP, edge-silence trim, zero-crossing alignment, and TPDF dither run in Rust)
 - Wagner-Fischer WER/CER and Modified Z-score duration anomaly checks
 """
 
@@ -329,12 +329,13 @@ _VALID_BULBUL_TAG_SRC = r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout
 _EMBEDDED_TAG_RE = re.compile(_VALID_BULBUL_TAG_SRC)
 _TOKEN_RE = re.compile(rf"{_VALID_BULBUL_TAG_SRC}|\S+")
 
-_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)]*)?")
+_URL_RE = re.compile(r"""https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"']*)?""")
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-_OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b")
+_OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b")
+_IFSC_RE = re.compile(r"(?i)\b(IFSC(?:\s*code)?)\s*(is\s+)?(?::|-)?\s*([A-Z]{4}0[A-Z0-9]{6})\b")
 _CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
 _DATE_RE = re.compile(r"\b([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})\b")
-_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_PERCENT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
 _ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.(?:(\s+)|([!?]|$))|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
 _REPEATED_PUNCT_RE = re.compile(r"([!?।]){2,}|[!?]{2,}")
 
@@ -655,6 +656,13 @@ def normalize_indic_text(text: str, language_code: Optional[str] = None) -> Tupl
 
     out = _OTP_RE.sub(_otp_sub, out)
 
+    def _ifsc_sub(m: re.Match[str]) -> str:
+        _push_event(events, "normalize_ifsc_code", m.group(0))
+        is_part = m.group(2) or ""
+        return f"{m.group(1)} {is_part}{' '.join(m.group(3).upper())}"
+
+    out = _IFSC_RE.sub(_ifsc_sub, out)
+
     def _safe_words(num_str: str) -> str:
         if len(num_str) > 10:
             return num_str
@@ -671,14 +679,15 @@ def normalize_indic_text(text: str, language_code: Optional[str] = None) -> Tupl
             unit = (m.group(2) or "").lower()
             _push_event(events, "normalize_inr_currency", m.group(0))
             if lang == "hi":
+                num_disp = m.group(1)
                 if unit:
                     uw = {"cr": "करोड़", "crore": "करोड़", "crores": "करोड़", "l": "लाख", "lakh": "लाख", "lakhs": "लाख", "k": "हज़ार"}.get(unit, unit)
-                    return f"{raw_num} {uw} रुपये"
-                if "." in raw_num:
-                    whole, frac = raw_num.split(".", 1)
+                    return f"{num_disp} {uw} रुपये"
+                if "." in num_disp:
+                    whole, frac = num_disp.split(".", 1)
                     paise = int(frac) * 10 if len(frac) == 1 else int(frac)
                     return f"{whole} रुपये {paise} पैसे" if paise > 0 else f"{whole} रुपये"
-                return f"{raw_num} रुपये"
+                return f"{num_disp} रुपये"
             if unit:
                 uw = {"cr": "crore", "crore": "crore", "crores": "crore", "l": "lakh", "lakh": "lakh", "lakhs": "lakh", "k": "thousand"}.get(unit, unit)
                 if "." in raw_num:
@@ -828,15 +837,15 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_zero_width", "zero-width Unicode")
         text = cleaned_zw
 
-    # Neutralize escaped Bulbul emotion/alias/sound tags (including spaces or missing semicolons) before unescaping.
+    # Neutralize escaped/mixed-delimiter Bulbul emotion, sound, and paren-direction tags before unescaping.
     def _esc_emo_sub(m: re.Match[str]) -> str:
-        name = m.group(1).lower()
+        name = (m.group(1) or m.group(2) or "").lower()
         if name in VALID_EMOTION_TAGS or name in _EMOTION_ALIASES or name in _SOUND_ALIASES:
             return " "
         return m.group(0)
 
     text_no_esc_emo = re.sub(
-        r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+        r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
         _esc_emo_sub,
         text,
     )
@@ -845,14 +854,15 @@ def sanitize_for_bulbul(
         text = text_no_esc_emo
 
     def _esc_snd_sub(m: re.Match[str]) -> str:
-        name = m.group(1).lower()
-        upper = m.group(1).upper()
+        raw_name = m.group(1) or m.group(2) or ""
+        name = raw_name.lower()
+        upper = raw_name.upper()
         if upper in VALID_SOUND_TAGS or name in _SOUND_ALIASES or name in _VOCAL_BRACKETS:
             return " "
         return m.group(0)
 
     text_no_esc_snd = re.sub(
-        r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+        r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
         _esc_snd_sub,
         text,
     )
@@ -860,15 +870,32 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_escaped_sound_tag", "&#91;SOUND&#93;")
         text = text_no_esc_snd
 
+    def _esc_paren_sub(m: re.Match[str]) -> str:
+        key = (m.group(1) or m.group(2) or "").strip().lower()
+        if key in _PAREN_DIRECTIONS:
+            return " "
+        return m.group(0)
+
+    text_no_esc_paren = re.sub(
+        r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
+        _esc_paren_sub,
+        text,
+    )
+    if text_no_esc_paren != text:
+        _push_event(events, "strip_escaped_paren_direction", "&#40;direction&#41;")
+        text = text_no_esc_paren
+
     # Decode HTML entities BEFORE stripping tags so `&lt;b&gt;` never becomes live `<b>`.
-    # Keep query-string `&amp;` as `&` inside URLs before converting prose `&amp;` to " and ".
+    # Keep query-string `&amp;` as `&` inside URLs before converting prose `&amp;` language-aware.
+    lang_kind_san = _classify_norm_lang(language_code)
+    amp_word = " and " if lang_kind_san == "en" else (" और " if lang_kind_san == "hi" else " & ")
     before = text
     text = re.sub(
         r"""https?://[^\s<>"')]+""",
         lambda m: m.group(0).replace("&amp;", "&").replace("&AMP;", "&"),
         text,
     )
-    text = re.sub(r"(?i)&amp;", " and ", text)
+    text = re.sub(r"(?i)&amp;", amp_word, text)
     text = re.sub(r"(?i)&nbsp;", " ", text)
     text = html.unescape(text)
     if text != before:
@@ -882,7 +909,8 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_html_blocks", "comment/DOCTYPE/script/style")
 
     before = text
-    text = _CODE_FENCE_RE.sub(" code block omitted. ", text)
+    code_placeholder = " code block omitted. " if lang_kind_san == "en" else " "
+    text = _CODE_FENCE_RE.sub(code_placeholder, text)
     if text != before:
         _push_event(events, "replace_code_fence", "code fence")
 
@@ -1223,7 +1251,7 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
         lead_m = tag_re.match(raw)
         leading = lead_m.group(2).lower() if (lead_m and lead_m.group(1) != "/" and lead_m.group(2).lower() in VALID_EMOTION_TAGS) else None
         is_closing_active = bool(stack and raw.lstrip().startswith(f"</{stack[-1]}>"))
-        chunk = (f"<{stack[-1]}> " + raw) if (carry_emotion and not leading and stack and not is_closing_active) else raw
+        chunk = (f"<{stack[-1]}>" + raw.lstrip()) if (carry_emotion and not leading and stack and not is_closing_active) else raw
         label_emo = leading or (stack[-1] if stack else "neutral")
         for m in tag_re.finditer(raw):
             tg = m.group(2).lower()
@@ -1233,6 +1261,8 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
                         stack.pop(len(stack) - 1 - stack[::-1].index(tg))
                 elif not stack or stack[-1] != tg:
                     stack.append(tg)
+        if carry_emotion and stack and not chunk.rstrip().endswith(f"</{stack[-1]}>"):
+            chunk = f"{chunk}</{stack[-1]}>"
         out.append(TextChunk(index=len(out), text=chunk, chars=len(chunk), emotion=label_emo, boundary=bnd))
     if out:
         out[-1].boundary = "end"
@@ -1292,6 +1322,41 @@ def check_duration_anomaly(text: str, duration_ms: float, pace: float = 1.0, is_
 
 
 def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
+    if len(buf) >= 12 and buf[0:4] == b"RIFF" and buf[8:12] == b"WAVE":
+        pos = 12
+        fmt_info: Optional[Tuple[int, int, int, int]] = None
+        data_pos: Optional[int] = None
+        data_len = 0
+        while pos + 8 <= len(buf):
+            cid = buf[pos : pos + 4]
+            csize = struct.unpack_from("<I", buf, pos + 4)[0]
+            if cid == b"fmt " and pos + 24 <= len(buf):
+                ftag, ch, sr = struct.unpack_from("<HHI", buf, pos + 8)
+                bps = struct.unpack_from("<H", buf, pos + 22)[0]
+                fmt_info = (ftag, ch, sr, bps)
+            elif cid == b"data":
+                data_pos = pos + 8
+                data_len = csize
+                break
+            pos += 8 + csize + (csize & 1)
+        if fmt_info is not None and data_pos is not None:
+            ftag, ch, sr, bps = fmt_info
+            if ftag != 1:
+                raise ValueError(f"Unsupported compressed WAV format tag: {ftag}")
+            if sr <= 0 or ch <= 0:
+                raise ValueError("Invalid WAV header")
+            if bps != 16:
+                raise ValueError(f"Unsupported WAV bit depth {bps}; only 16-bit PCM is supported")
+            frame_align = ch * 2
+            if data_len == 0 and data_pos < len(buf):
+                avail = len(buf) - data_pos
+                end = data_pos + avail - (avail % frame_align)
+            else:
+                end = min(len(buf), data_pos + data_len)
+            pcm = buf[data_pos:end]
+            if len(pcm) % frame_align != 0:
+                raise ValueError("Non-frame-aligned PCM byte length")
+            return sr, ch, bps, pcm
     with wave.open(io.BytesIO(buf), "rb") as wf:
         if wf.getcomptype() != "NONE":
             raise ValueError(f"Unsupported compressed WAV format: {wf.getcomptype()}")
@@ -1495,6 +1560,8 @@ class _HttpPool:
         self.base_path = parsed.path.rstrip("/")
         self.timeout = timeout
         self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._conns: List[http.client.HTTPConnection] = []
 
     def _conn(self) -> http.client.HTTPConnection:
         c = getattr(self._local, "conn", None)
@@ -1502,6 +1569,8 @@ class _HttpPool:
             cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
             c = cls(self.host, self.port, timeout=self.timeout)
             self._local.conn = c
+            with self._conns_lock:
+                self._conns.append(c)
         return c
 
     def _reset(self) -> None:
@@ -1511,10 +1580,21 @@ class _HttpPool:
                 c.close()
             except Exception:
                 pass
+            with self._conns_lock:
+                if c in self._conns:
+                    self._conns.remove(c)
             self._local.conn = None
 
     def close(self) -> None:
         self._reset()
+        with self._conns_lock:
+            conns = list(self._conns)
+            self._conns.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
 
     def post_json(self, path: str, headers: Dict[str, str], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
         full_path = f"{self.base_path}{path}"
@@ -1589,6 +1669,18 @@ class BulbulSafeClient:
 
     def close(self) -> None:
         self._pool.close()
+
+    def __enter__(self) -> "BulbulSafeClient":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+    async def __aenter__(self) -> "BulbulSafeClient":
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
 
     def prepare_request(self, text: str, opts: SpeakOptions) -> Tuple[Dict[str, object], List[str]]:
         guards: List[str] = []
@@ -1893,7 +1985,22 @@ _REFINE_RATIO_BOUNDS: Dict[str, Tuple[float, float]] = {
     "table-to-prose": (0.65, 2.60),
 }
 
-_REFINE_NUM_RE = re.compile(r"\d+(?:\s*,\s*\d+)*(?:\.\d+)?")
+_REFINE_OCR_COMMA_RE = re.compile(r"(\d)\s+,\s+(\d{2,3}\b)")
+_REFINE_NUM_RE = re.compile(r"-?\d+(?:,\d{2,3})*(?:\.\d+)?")
+
+
+def _extract_refine_numbers(text: str) -> Dict[str, int]:
+    folded = _fold_indic_digits(text)
+    for _ in range(4):
+        nxt = _REFINE_OCR_COMMA_RE.sub(r"\1,\2", folded)
+        if nxt == folded:
+            break
+        folded = nxt
+    counts: Dict[str, int] = {}
+    for m in _REFINE_NUM_RE.finditer(folded):
+        k = _canonicalize_num(m.group(0))
+        counts[k] = counts.get(k, 0) + 1
+    return counts
 
 
 def _canonicalize_num(raw: str) -> str:
@@ -1906,7 +2013,8 @@ def _canonicalize_num(raw: str) -> str:
 _REFINE_TAG_RE = re.compile(
     r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>"
     r"|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]"
-    r"|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?)"
+    r"|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)"
+    r"|(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])"
 )
 _REFINE_PREAMBLES = (
     "sure,",
@@ -1988,14 +2096,8 @@ def verify_refinement(
             violations.append(RefinementViolation("injected_control_tag", f"introduced tag '{tag}' ({oc} -> {cc})"))
 
     if strict_numbers:
-        orig_nums: Dict[str, int] = {}
-        for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(orig_trim)):
-            k = _canonicalize_num(m.group(0))
-            orig_nums[k] = orig_nums.get(k, 0) + 1
-        cand_nums: Dict[str, int] = {}
-        for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(cand_trim)):
-            k = _canonicalize_num(m.group(0))
-            cand_nums[k] = cand_nums.get(k, 0) + 1
+        orig_nums = _extract_refine_numbers(orig_trim)
+        cand_nums = _extract_refine_numbers(cand_trim)
         missing = sorted(f"{n} ({oc}->{cand_nums.get(n, 0)})" for n, oc in orig_nums.items() if cand_nums.get(n, 0) < oc)
         extra = sorted(f"{n} ({orig_nums.get(n, 0)}->{cc})" for n, cc in cand_nums.items() if cc > orig_nums.get(n, 0))
         if missing:

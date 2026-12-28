@@ -25,7 +25,7 @@ const SECTIONS = [
 const CODE_TABS = {
   rust: {
     label: "Rust SDK",
-    header: "main.rs · bulbul-safe v0.4.0",
+    header: "main.rs · bulbul-safe v0.4.1",
     code: `use bulbul_safe::{BulbulSafeClient, SpeakOptions, list_voices};
 
 #[tokio::main]
@@ -37,9 +37,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .speak(
             "<b>Receipt:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] <shout>Paid!</shout>",
             &SpeakOptions {
-                language_code: "as-IN".into(), // selects kangkana_as_conversational, routes via bn-IN
+                language_code: "en-IN".into(), // language-aware INR/date/STEM expansion
                 loudness: 2.2,                 // clamped <= 1.5 before synthesis
-                use_crossfade: true,           // -52 dBFS trim + zero-crossing + 15 ms Hann fade
+                use_crossfade: true,           // -52 dBFS trim + zero-crossing + Hann fades
                 target_lufs: Some(-16.0),      // BS.1770-4 gated LUFS + 4x true-peak ceiling
                 ..Default::default()
             },
@@ -70,7 +70,7 @@ async def main():
     client = BulbulSafeClient()  # Reads SARVAM_API_KEY
     res = await client.speak(
         "<b>Tip:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] Water boils at 100&deg;C.",
-        SpeakOptions(language_code="as-IN", loudness=2.2, use_crossfade=True, target_lufs=-16.0),
+        SpeakOptions(language_code="en-IN", loudness=2.2, use_crossfade=True, target_lufs=-16.0),
     )
     with open("out.wav", "wb") as f:
         f.write(res.audio)
@@ -169,9 +169,9 @@ const PROBE_META: Record<string, { group: "guard" | "limits" | "routing"; title:
   },
   whisper_spectral_hf: {
     group: "guard",
-    title: "Whisper RMS stability",
-    summary: "Neutral (-15.47 dB) vs <whisper> (-15.51 dB) stayed uniform on the 3-sentence test.",
-    guard: "Carries top active emotion tag across chunk boundaries for multi-request tone.",
+    title: "Whisper high-frequency ratio",
+    summary: "Measures > 2.5 kHz spectral energy ratio to verify whispered speech vs modal tone.",
+    guard: "Carries balanced <emotion>...</emotion> tags across split chunk boundaries.",
   },
 };
 

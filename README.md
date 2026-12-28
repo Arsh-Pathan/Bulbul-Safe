@@ -3,12 +3,12 @@
 [![CI](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![Python 3.9+ stdlib](https://img.shields.io/badge/python-3.9%2B%20stdlib-blue)
-![Tests](https://img.shields.io/badge/offline%20tests-62%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/offline%20tests-68%20passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
 Unofficial reliability SDK (`v0.4.1`), pure-Rust broadcast DSP stitcher, strict CLI, CI evaluation harness, and stdlib-only Python companion for Sarvam AI `bulbul:v4-pro` (and `bulbul:v4-flash`) text-to-speech.
 
-**Live Proof (same input, `aparna_en_companion`):** `<b>Exam Tip:</b> Water boils at 100&deg;C. [YAWN]` — Raw API: **13.79 s** (request prefix `20261225_63e73175`) vs. `bulbul-safe`: **3.89 s** (**3.5x faster, 0 clipped**, prefix `20261225_adaefd29`).
+**Live Proof (same input, `aparna_en_companion`):** `<b>Exam Tip:</b> Water boils at 100&deg;C. [YAWN]` — Raw API: **13.79 s** (request prefix `20261225_63e73175`) vs. `bulbul-safe`: **3.89 s** (**3.5x shorter, 0 clipped**, prefix `20261225_adaefd29`).
 
 - **Interactive A/B Demos (Start Here):** [`https://bulbul-safe.code-host.online/demos`](https://bulbul-safe.code-host.online/demos)
 - **Live Sanitizer & Chunker Sandbox:** [`https://bulbul-safe.code-host.online/sandbox`](https://bulbul-safe.code-host.online/sandbox)
@@ -74,7 +74,7 @@ cargo test --all-targets
 cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
 python -m unittest discover -s sdk/python -v
-# 62 tests green (45 Rust unit, 9 Rust integration, 8 Python parity; core-only subset verified separately)
+# 68 tests green (45 Rust unit, 10 Rust integration, 5 CLI integration, 8 Python parity; core-only subset verified separately)
 ```
 
 ### Run Live (With `SARVAM_API_KEY`)
@@ -181,13 +181,15 @@ cargo run --bin bulbul-safe -- audit --out audit-evidence.json
 
 ### Reference Web App: `DrishtiBook`
 
-[`examples/drishtibook/`](./examples/drishtibook/) is an accessible regional-language textbook reader built on top of `bulbul-safe`, Axum, and a statically exported Next.js 15 frontend (`web/`). It accepts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` files across 11 Indian languages + English, provides a live `bulbul-safe: ON / OFF` comparison toggle, `sarvam-prism` Auto-Director, `dictate-v1` voice dictation, Token Factory `embeddinggemma-2` RAG Q&A, and serves `/docs`, `/sandbox`, and `/demo`.
+[`examples/drishtibook/`](./examples/drishtibook/) is an accessible regional-language textbook reader built on top of `bulbul-safe`, Axum, and a statically exported Next.js 15 frontend (`web/`). It accepts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` files across 11 Indian languages + English, provides a live `bulbul-safe: ON / OFF` comparison toggle, `sarvam-prism` Auto-Director, `dictate-v1` voice dictation, Token Factory `embeddinggemma-2` RAG Q&A, and serves `/demos`, `/sandbox`, `/docs`, and `/demo`.
 
 ```bash
 cargo run --example drishtibook
-# App:  http://localhost:3000/
-# Docs: http://localhost:3000/docs
-# Demo: http://localhost:3000/demo
+# App:     http://localhost:3000/
+# Demos:   http://localhost:3000/demos
+# Sandbox: http://localhost:3000/sandbox
+# Docs:    http://localhost:3000/docs
+# Demo:    http://localhost:3000/demo
 ```
 
 Sarvam AI products integrated in the repository:

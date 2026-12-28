@@ -123,9 +123,14 @@ fn fold_indic_digits(input: &str) -> String {
         .collect()
 }
 
+fn re_ocr_comma_space() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(\d)\s+,\s+(\d{2,3}\b)").unwrap())
+}
+
 fn re_number_tokens() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\d+(?:\s*,\s*\d+)*(?:\.\d+)?").unwrap())
+    R.get_or_init(|| Regex::new(r"-?\d+(?:,\d{2,3})*(?:\.\d+)?").unwrap())
 }
 
 fn canonicalize_number(raw: &str) -> String {
@@ -148,14 +153,24 @@ fn re_control_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+            r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])",
         )
         .unwrap()
     })
 }
 
 fn extract_number_multiset(text: &str) -> HashMap<String, usize> {
-    let folded = fold_indic_digits(text);
+    let mut folded = fold_indic_digits(text);
+    // Collapse only OCR double-spaced grouping commas ("1 , 25 , 000"), never lists ("100, 200").
+    for _ in 0..4 {
+        let next = re_ocr_comma_space()
+            .replace_all(&folded, "$1,$2")
+            .into_owned();
+        if next == folded {
+            break;
+        }
+        folded = next;
+    }
     let mut counts: HashMap<String, usize> = HashMap::new();
     for m in re_number_tokens().find_iter(&folded) {
         let norm = canonicalize_number(m.as_str());

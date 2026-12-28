@@ -29,7 +29,7 @@ async def main():
     client = BulbulSafeClient()  # Reads SARVAM_API_KEY
     res = await client.speak(
         "<b>Note:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN] Water boils at 100&deg;C.",
-        SpeakOptions(language_code="as-IN", loudness=2.2, use_crossfade=True, target_lufs=-16.0),
+        SpeakOptions(language_code="en-IN", loudness=2.2, use_crossfade=True, target_lufs=-16.0),
     )
     with open("out.wav", "wb") as f:
         f.write(res.audio)
