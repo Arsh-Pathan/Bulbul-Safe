@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bulbul-safe"
-version = "0.4.0"
+version = "0.4.1"
 description = "Unofficial stdlib-only Python SDK, DSP stitcher, and evaluation helpers for Sarvam AI bulbul:v4-pro TTS."
 readme = "README.md"
 license = { text = "MIT" }

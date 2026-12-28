@@ -44,14 +44,14 @@ fn re_email() -> &'static Regex {
 fn re_otp() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(?:is\s*|:|-)?\s*([0-9]{4,8})\b").unwrap()
+        Regex::new(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b").unwrap()
     })
 }
 
 fn re_currency() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+        Regex::new(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
             .unwrap()
     })
 }
@@ -69,7 +69,10 @@ fn re_percent() -> &'static Regex {
 fn re_abbrev() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"\b(Dr|Mr|Mrs|Ms|Prof)\.\s*|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)").unwrap()
+        Regex::new(
+            r"\b(Dr|Mr|Mrs|Ms|Prof)\.(?:(\s+)|([!?]|$))|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)",
+        )
+        .unwrap()
     })
 }
 
@@ -219,13 +222,52 @@ fn is_valid_date(day: u32, month: u32, year: u32) -> bool {
     day <= max_day
 }
 
-fn is_devanagari(c: char) -> bool {
-    matches!(c, '\u{0900}'..='\u{097F}')
+fn is_danda_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0900}'..='\u{097F}' // Devanagari
+            | '\u{0980}'..='\u{09FF}' // Bengali / Assamese
+            | '\u{0A00}'..='\u{0A7F}' // Gurmukhi
+            | '\u{0B00}'..='\u{0B7F}' // Odia
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormLang {
+    English,
+    Hindi,
+    OtherIndic,
+}
+
+fn classify_norm_lang(language_code: Option<&str>) -> NormLang {
+    let Some(raw) = language_code else {
+        return NormLang::English;
+    };
+    let lc = raw.trim().to_ascii_lowercase();
+    if lc.is_empty() || lc.starts_with("en") {
+        NormLang::English
+    } else if lc.starts_with("hi") {
+        NormLang::Hindi
+    } else {
+        NormLang::OtherIndic
+    }
 }
 
 /// Normalize Indian semiotic classes (currency, dates, OTPs, URLs, abbreviations,
 /// and Indic punctuation) while preserving valid Bulbul tags intact.
+/// Defaults to Indian-English expansion when no language code is supplied.
 pub fn normalize_indic_text(input: &str) -> NormalizeResult {
+    normalize_indic_text_for_lang(input, None)
+}
+
+/// Language-aware variant of [`normalize_indic_text`].
+///
+/// - `en-IN` / `enhi` / `None`: full Indian-English expansions.
+/// - `hi-IN`: Hindi-native currency/percent/`Dr.` words (no English month names or `"rupees"`).
+/// - Other regional Indic languages: script-safe punctuation/OTP/URL cleanup only,
+///   avoiding splicing English words into Tamil, Telugu, Bengali, Marathi, Assamese, etc.
+pub fn normalize_indic_text_for_lang(input: &str, language_code: Option<&str>) -> NormalizeResult {
+    let lang = classify_norm_lang(language_code);
     let mut events = Vec::new();
     let mut masks: Vec<String> = Vec::new();
 
@@ -251,22 +293,22 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
         );
     }
 
-    // ASCII pipe used as Devanagari danda `|` next to Devanagari letters
+    // ASCII pipe used as Indic danda `|` next to danda-script letters
     let chars: Vec<char> = text.chars().collect();
     let mut danda_fixed = false;
     let mut out_chars = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
         if c == '|' {
-            let prev_dev = (1..=3)
+            let prev_indic = (1..=3)
                 .filter_map(|k| i.checked_sub(k))
                 .map(|j| chars[j])
                 .find(|ch| !ch.is_whitespace())
-                .is_some_and(is_devanagari);
-            let next_dev = (1..=3)
+                .is_some_and(is_danda_script);
+            let next_indic = (1..=3)
                 .filter_map(|k| chars.get(i + k).copied())
                 .find(|ch| !ch.is_whitespace())
-                .is_some_and(is_devanagari);
-            if prev_dev || next_dev {
+                .is_some_and(is_danda_script);
+            if prev_indic || next_indic {
                 out_chars.push('।');
                 danda_fixed = true;
                 continue;
@@ -285,162 +327,240 @@ pub fn normalize_indic_text(input: &str) -> NormalizeResult {
             let full = &caps[0];
             let trimmed_full = full.trim_end_matches(['.', ',', ';', ':', '!', '?']);
             let trailing = &full[trimmed_full.len()..];
-            let host = caps[1].trim_end_matches('.').replace('.', " dot ");
+            let raw_host = caps[1].trim_end_matches('.');
+            let host = if lang == NormLang::English {
+                raw_host.replace('.', " dot ")
+            } else {
+                raw_host.to_string()
+            };
             push_event(&mut events, "normalize_url", trimmed_full.to_string());
             format!("{host}{trailing}")
         })
         .into_owned();
 
-    // Emails (expand dots in both local part and domain for clear spoken readout)
-    text = re_email()
-        .replace_all(&text, |caps: &regex::Captures| {
-            let spoken = format!(
-                "{} at {}",
-                caps[1].replace('.', " dot "),
-                caps[2].replace('.', " dot ")
-            );
-            push_event(&mut events, "normalize_email", caps[0].to_string());
-            spoken
-        })
-        .into_owned();
+    // Emails (expand dots in English; preserve clean form in Indic scripts)
+    if lang == NormLang::English {
+        text = re_email()
+            .replace_all(&text, |caps: &regex::Captures| {
+                let spoken = format!(
+                    "{} at {}",
+                    caps[1].replace('.', " dot "),
+                    caps[2].replace('.', " dot ")
+                );
+                push_event(&mut events, "normalize_email", caps[0].to_string());
+                spoken
+            })
+            .into_owned();
+    }
 
-    // Protected identifiers (OTP / PIN / code) -> spaced digits
+    // Protected identifiers (OTP / PIN / code) -> spaced digits, preserving "is"
     text = re_otp()
         .replace_all(&text, |caps: &regex::Captures| {
             let label = &caps[1];
-            let digits = caps[2]
+            let is_part = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let digits = caps[3]
                 .chars()
                 .map(|d| d.to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
             push_event(&mut events, "normalize_otp_digits", caps[0].to_string());
-            format!("{label} {digits}")
+            format!("{label} {is_part}{digits}")
         })
         .into_owned();
 
-    // Currency in Indian numbering system
-    text = re_currency()
-        .replace_all(&text, |caps: &regex::Captures| {
-            let raw_num = caps[1].replace(',', "");
-            if let Some((_, frac)) = raw_num.split_once('.')
-                && frac.len() > 2
-            {
-                return caps[0].to_string();
-            }
-            let unit = caps
-                .get(2)
-                .map(|m| m.as_str().to_lowercase())
-                .unwrap_or_default();
-            let spoken = if !unit.is_empty() {
-                let unit_word = match unit.as_str() {
-                    "cr" | "crore" | "crores" => "crore",
-                    "l" | "lakh" | "lakhs" => "lakh",
-                    "k" => "thousand",
-                    _ => unit.as_str(),
-                };
-                if let Some((whole, frac)) = raw_num.split_once('.') {
-                    let frac_words = frac
-                        .chars()
-                        .map(|d| number_to_indian_words(d.to_digit(10).unwrap_or(0) as u64))
-                        .collect::<Vec<_>>()
-                        .join(" ");
+    // Currency in Indian numbering system (English or Hindi words; left native for other Indic scripts)
+    if lang != NormLang::OtherIndic {
+        text = re_currency()
+            .replace_all(&text, |caps: &regex::Captures| {
+                let raw_num = caps[1].replace(',', "");
+                if let Some((_, frac)) = raw_num.split_once('.')
+                    && frac.len() > 2
+                {
+                    return caps[0].to_string();
+                }
+                let unit = caps
+                    .get(2)
+                    .map(|m| m.as_str().to_lowercase())
+                    .unwrap_or_default();
+                let spoken = if lang == NormLang::Hindi {
+                    let num_display = raw_num.as_str();
+                    if !unit.is_empty() {
+                        let unit_hi = match unit.as_str() {
+                            "cr" | "crore" | "crores" => "करोड़",
+                            "l" | "lakh" | "lakhs" => "लाख",
+                            "k" => "हज़ार",
+                            _ => unit.as_str(),
+                        };
+                        format!("{num_display} {unit_hi} रुपये")
+                    } else if let Some((whole, frac)) = num_display.split_once('.') {
+                        let paise_val = if frac.len() == 1 {
+                            frac.parse::<u64>().unwrap_or(0) * 10
+                        } else {
+                            frac.parse::<u64>().unwrap_or(0)
+                        };
+                        if paise_val > 0 {
+                            format!("{whole} रुपये {paise_val} पैसे")
+                        } else {
+                            format!("{whole} रुपये")
+                        }
+                    } else {
+                        format!("{num_display} रुपये")
+                    }
+                } else if !unit.is_empty() {
+                    let unit_word = match unit.as_str() {
+                        "cr" | "crore" | "crores" => "crore",
+                        "l" | "lakh" | "lakhs" => "lakh",
+                        "k" => "thousand",
+                        _ => unit.as_str(),
+                    };
+                    if let Some((whole, frac)) = raw_num.split_once('.') {
+                        let frac_words = frac
+                            .chars()
+                            .map(|d| number_to_indian_words(d.to_digit(10).unwrap_or(0) as u64))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let w = whole
+                            .parse::<u64>()
+                            .map(number_to_indian_words)
+                            .unwrap_or_else(|_| whole.to_string());
+                        format!("{w} point {frac_words} {unit_word} rupees")
+                    } else {
+                        let w = raw_num
+                            .parse::<u64>()
+                            .map(number_to_indian_words)
+                            .unwrap_or_else(|_| raw_num.clone());
+                        format!("{w} {unit_word} rupees")
+                    }
+                } else if let Some((whole, frac)) = raw_num.split_once('.') {
                     let w = whole
                         .parse::<u64>()
                         .map(number_to_indian_words)
                         .unwrap_or_else(|_| whole.to_string());
-                    format!("{w} point {frac_words} {unit_word} rupees")
+                    let paise_val = if frac.len() == 1 {
+                        frac.parse::<u64>().unwrap_or(0) * 10
+                    } else {
+                        frac.parse::<u64>().unwrap_or(0)
+                    };
+                    if paise_val > 0 {
+                        format!("{w} rupees and {} paise", number_to_indian_words(paise_val))
+                    } else {
+                        format!("{w} rupees")
+                    }
                 } else {
                     let w = raw_num
                         .parse::<u64>()
                         .map(number_to_indian_words)
                         .unwrap_or_else(|_| raw_num.clone());
-                    format!("{w} {unit_word} rupees")
-                }
-            } else if let Some((whole, frac)) = raw_num.split_once('.') {
-                let w = whole
-                    .parse::<u64>()
-                    .map(number_to_indian_words)
-                    .unwrap_or_else(|_| whole.to_string());
-                let paise_val = if frac.len() == 1 {
-                    frac.parse::<u64>().unwrap_or(0) * 10
-                } else {
-                    frac.parse::<u64>().unwrap_or(0)
-                };
-                if paise_val > 0 {
-                    format!("{w} rupees and {} paise", number_to_indian_words(paise_val))
-                } else {
                     format!("{w} rupees")
+                };
+                push_event(&mut events, "normalize_inr_currency", caps[0].to_string());
+                spoken
+            })
+            .into_owned();
+    }
+
+    // Strict Indian DD/MM/YYYY or DD-MM-YYYY dates (English only so we never splice English months into Indic text)
+    if lang == NormLang::English {
+        text = re_date()
+            .replace_all(&text, |caps: &regex::Captures| {
+                if !caps[1].is_ascii() || !caps[2].is_ascii() || !caps[3].is_ascii() {
+                    return caps[0].to_string();
                 }
-            } else {
-                let w = raw_num
-                    .parse::<u64>()
-                    .map(number_to_indian_words)
-                    .unwrap_or_else(|_| raw_num.clone());
-                format!("{w} rupees")
-            };
-            push_event(&mut events, "normalize_inr_currency", caps[0].to_string());
-            spoken
-        })
-        .into_owned();
+                let day = caps[1].parse::<u32>().unwrap_or(0);
+                let month = caps[2].parse::<u32>().unwrap_or(0);
+                let year_num = caps[3].parse::<u32>().unwrap_or(0);
+                if is_valid_date(day, month, year_num)
+                    && let Some(mname) = month_name(month)
+                {
+                    push_event(&mut events, "normalize_in_date", caps[0].to_string());
+                    return format!("{} {mname} {}", ordinal_day(day), &caps[3]);
+                }
+                caps[0].to_string()
+            })
+            .into_owned();
+    }
 
-    // Strict Indian DD/MM/YYYY or DD-MM-YYYY dates (ASCII digits + real calendar validation)
-    text = re_date()
-        .replace_all(&text, |caps: &regex::Captures| {
-            if !caps[1].is_ascii() || !caps[2].is_ascii() || !caps[3].is_ascii() {
-                return caps[0].to_string();
-            }
-            let day = caps[1].parse::<u32>().unwrap_or(0);
-            let month = caps[2].parse::<u32>().unwrap_or(0);
-            let year_num = caps[3].parse::<u32>().unwrap_or(0);
-            if is_valid_date(day, month, year_num)
-                && let Some(mname) = month_name(month)
-            {
-                push_event(&mut events, "normalize_in_date", caps[0].to_string());
-                return format!("{} {mname} {}", ordinal_day(day), &caps[3]);
-            }
-            caps[0].to_string()
-        })
-        .into_owned();
-
-    // Percentages
-    text = re_percent()
-        .replace_all(&text, |caps: &regex::Captures| {
-            push_event(&mut events, "normalize_percent", caps[0].to_string());
-            format!("{} percent", &caps[1])
-        })
-        .into_owned();
+    // Percentages (English or Hindi; preserved natively for other Indic scripts)
+    if lang != NormLang::OtherIndic {
+        text = re_percent()
+            .replace_all(&text, |caps: &regex::Captures| {
+                push_event(&mut events, "normalize_percent", caps[0].to_string());
+                if lang == NormLang::Hindi {
+                    format!("{} प्रतिशत", &caps[1])
+                } else {
+                    format!("{} percent", &caps[1])
+                }
+            })
+            .into_owned();
+    }
 
     // Common word-boundary abbreviations
-    text = re_abbrev()
-        .replace_all(&text, |caps: &regex::Captures| {
-            let out = if let Some(title) = caps.get(1) {
-                match title.as_str() {
-                    "Dr" => "Doctor ",
-                    "Mr" => "Mister ",
-                    "Mrs" => "Missus ",
-                    "Ms" => "Miss ",
-                    "Prof" => "Professor ",
-                    _ => return caps[0].to_string(),
+    if lang == NormLang::English {
+        text = re_abbrev()
+            .replace_all(&text, |caps: &regex::Captures| {
+                let out = if let Some(title) = caps.get(1) {
+                    let word = match title.as_str() {
+                        "Dr" => "Doctor",
+                        "Mr" => "Mister",
+                        "Mrs" => "Missus",
+                        "Ms" => "Miss",
+                        "Prof" => "Professor",
+                        _ => return caps[0].to_string(),
+                    };
+                    if let Some(ws) = caps.get(2) {
+                        format!("{word}{}", ws.as_str())
+                    } else if let Some(end_p) = caps.get(3) {
+                        let suffix = if end_p.as_str().is_empty() {
+                            "."
+                        } else {
+                            end_p.as_str()
+                        };
+                        format!("{word}{suffix}")
+                    } else {
+                        word.to_string()
+                    }
+                } else if let Some(unit) = caps.get(4) {
+                    match unit.as_str() {
+                        "km/hr" => "kilometers per hour".to_string(),
+                        "mg/dl" => "milligrams per deciliter".to_string(),
+                        "e.g." => "for example".to_string(),
+                        "i.e." => "that is".to_string(),
+                        _ => return caps[0].to_string(),
+                    }
+                } else {
+                    return caps[0].to_string();
+                };
+                push_event(
+                    &mut events,
+                    "expand_abbreviation",
+                    caps[0].trim().to_string(),
+                );
+                out
+            })
+            .into_owned();
+    } else if lang == NormLang::Hindi {
+        text = re_abbrev()
+            .replace_all(&text, |caps: &regex::Captures| {
+                if let Some(title) = caps.get(1)
+                    && title.as_str() == "Dr"
+                {
+                    push_event(&mut events, "expand_abbreviation", "Dr.".to_string());
+                    if let Some(ws) = caps.get(2) {
+                        return format!("डॉक्टर{}", ws.as_str());
+                    } else if let Some(end_p) = caps.get(3) {
+                        let suffix = if end_p.as_str().is_empty() {
+                            "।"
+                        } else {
+                            end_p.as_str()
+                        };
+                        return format!("डॉक्टर{suffix}");
+                    }
+                    return "डॉक्टर".to_string();
                 }
-            } else if let Some(unit) = caps.get(2) {
-                match unit.as_str() {
-                    "km/hr" => "kilometers per hour",
-                    "mg/dl" => "milligrams per deciliter",
-                    "e.g." => "for example",
-                    "i.e." => "that is",
-                    _ => return caps[0].to_string(),
-                }
-            } else {
-                return caps[0].to_string();
-            };
-            push_event(
-                &mut events,
-                "expand_abbreviation",
-                caps[0].trim().to_string(),
-            );
-            out.to_string()
-        })
-        .into_owned();
+                caps[0].to_string()
+            })
+            .into_owned();
+    }
 
     // Collapse repeated exclamation/question/danda runs
     text = re_repeated_punct()
@@ -536,10 +656,41 @@ mod tests {
         assert!(
             url_q
                 .text
-                .contains("upi dot example dot com. OTP 4 8 2 9 1 0."),
+                .contains("upi dot example dot com. OTP is 4 8 2 9 1 0."),
             "{}",
             url_q.text
         );
+
+        let comma_inr = normalize_indic_text("Paid ₹500, then left. Call the Dr.");
+        assert!(
+            comma_inr.text.contains("five hundred rupees, then left."),
+            "{}",
+            comma_inr.text
+        );
+        assert!(
+            comma_inr.text.contains("Call the Doctor."),
+            "{}",
+            comma_inr.text
+        );
+
+        let hi = normalize_indic_text_for_lang(
+            "₹1,25,000 पर 12% छूट, Dr. शर्मा 14/08/2026 को मिले।",
+            Some("hi-IN"),
+        );
+        assert!(!hi.text.contains("rupees"), "{}", hi.text);
+        assert!(!hi.text.contains("August"), "{}", hi.text);
+        assert!(hi.text.contains("रुपये"), "{}", hi.text);
+        assert!(hi.text.contains("प्रतिशत"), "{}", hi.text);
+        assert!(hi.text.contains("डॉक्टर शर्मा"), "{}", hi.text);
+
+        let ta = normalize_indic_text_for_lang("₹500 மற்றும் 12% தள்ளுபடி 14/08/2026.", Some("ta-IN"));
+        assert!(!ta.text.contains("rupees"), "{}", ta.text);
+        assert!(!ta.text.contains("percent"), "{}", ta.text);
+        assert!(!ta.text.contains("August"), "{}", ta.text);
+        assert!(ta.text.contains("₹500"), "{}", ta.text);
+
+        let bn_pipe = normalize_indic_text_for_lang("নমস্কার | কেমন আছেন?", Some("bn-IN"));
+        assert!(bn_pipe.text.contains("নমস্কার ।"), "{}", bn_pipe.text);
 
         let email = normalize_indic_text("Mail first.last@sarvam.ai today.");
         assert!(

@@ -762,7 +762,7 @@ export default function ReaderPage() {
               body: JSON.stringify({
                 audio_base64: b64,
                 audio_mime: actualMime,
-                language_code: targetLang,
+                language_code: sourceLang,
                 context: text.slice(-400),
               }),
             });
@@ -771,19 +771,26 @@ export default function ReaderPage() {
               error?: string;
               text?: string;
               transcript?: string;
+              corrections?: Array<unknown>;
             }>(res);
             if (!data.ok) {
               setStatus(data.error || "Dictate failed.");
               return;
             }
-            const clean = (data.text || data.transcript || "").trim();
+            const rawTx = (data.transcript || "").trim();
+            const clean = (data.text || rawTx).trim();
             if (!clean) {
               setStatus("No speech detected.");
               return;
             }
             setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean));
             setActiveSample("");
-            setStatus("Dictated via dictate-v1.");
+            const corrCount = Array.isArray(data.corrections) ? data.corrections.length : 0;
+            if (corrCount > 0 || (rawTx && rawTx !== clean)) {
+              setStatus(`Dictated via dictate-v1 (${corrCount || 1} cleanup fix(es) applied).`);
+            } else {
+              setStatus("Dictated via dictate-v1.");
+            }
           } catch (err) {
             setStatus((err as Error).message);
           }
@@ -845,10 +852,10 @@ export default function ReaderPage() {
       >
         <IndianFlourish className="mb-2 h-6 w-36 text-[#2b3158]/60 [body.high-contrast_&]:text-[#facc15] [body.high-contrast_&]:opacity-100" />
         <h1 className="font-serif-display m-0 text-[clamp(2rem,4vw,3rem)] font-normal leading-[1.08] tracking-[-0.025em] text-[var(--ink)]">
-          Regional books, read aloud cleanly
+          Make Sarvam <span className="font-mono-code text-[0.82em] text-[var(--indigo)]">bulbul:v4-pro</span> production-safe
         </h1>
-        <p className="mt-2.5 max-w-xl text-[0.96rem] text-[var(--muted)]">
-          Paste a book page, PDF, or photo to hear it read aloud cleanly — without spoken HTML tags, broken symbols, or weird codes.
+        <p className="mt-2.5 max-w-2xl text-[0.95rem] text-[var(--muted)]">
+          Rust reliability SDK, language-aware Indic normalizer, AIMD concurrency limiter, and BS.1770-4 DSP stitcher — demonstrated live inside DrishtiBook below.
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
           <Link
@@ -923,11 +930,6 @@ export default function ReaderPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {status && (
-              <span className="max-w-[220px] truncate text-xs text-[var(--muted)]" role="status" aria-live="polite" title={status}>
-                {status}
-              </span>
-            )}
             <input
               ref={fileRef}
               type="file"
@@ -982,6 +984,15 @@ export default function ReaderPage() {
               <span>Upload PDF / Photo</span>
             </button>
           </div>
+          {status && (
+            <div
+              className="w-full border-t border-[var(--border)]/60 pt-2 text-xs text-[var(--muted)]"
+              role="status"
+              aria-live="polite"
+            >
+              {status}
+            </div>
+          )}
         </div>
 
         <AnimatePresence mode="wait">
@@ -1128,8 +1139,28 @@ export default function ReaderPage() {
                 </div>
 
                 {prismNote && (
-                  <div className="rounded-xl border border-[var(--indigo-line)] bg-[var(--indigo-soft)] px-3 py-1.5 font-mono-code text-[11px] text-[var(--indigo)]">
-                    Sarvam Prism: {prismNote.domain} ({prismNote.confidence}%) · STEM {prismNote.stemProb}% · hazard {prismNote.hazard}/2
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 font-mono-code text-[11px] ${
+                      prismNote.hazard >= 2
+                        ? "border-[var(--err)]/40 bg-[var(--err)]/10 text-[var(--err)]"
+                        : prismNote.hazard === 1
+                          ? "border-[var(--saffron-line)] bg-[var(--saffron-soft)] text-[var(--saffron)]"
+                          : "border-[var(--indigo-line)] bg-[var(--indigo-soft)] text-[var(--indigo)]"
+                    }`}
+                  >
+                    <span>
+                      Prism Risk: {prismNote.hazard >= 2 ? "High" : prismNote.hazard === 1 ? "Medium" : "Low"} ({prismNote.hazard}/2) · {prismNote.domain} ({prismNote.confidence}%) · STEM {prismNote.stemProb}% · Voice {prismNote.speaker}
+                    </span>
+                    {prismNote.hazard >= 2 && (
+                      <button
+                        type="button"
+                        onClick={runRefine}
+                        disabled={refineLoading}
+                        className="rounded-full border border-current px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer hover:opacity-80 disabled:opacity-50"
+                      >
+                        {refineLoading ? "Refining..." : "Run Guarded Refine"}
+                      </button>
+                    )}
                   </div>
                 )}
 

@@ -313,8 +313,9 @@ _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _MD_BLOCKQUOTE_RE = re.compile(r"^>\s+", re.MULTILINE)
-_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|`([^`]+)`")
-_MD_ITALIC_RE = re.compile(r"(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)")
+_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`")
+_MD_DUNDER_BOLD_RE = re.compile(r"(^|[^\w_])__([^_\n]*\s[^_\n]*|[^_\n]{2,})__([^\w_]|$)")
+_MD_ITALIC_RE = re.compile(r"(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*([^\w*]|$)")
 _MD_BULLET_RE = re.compile(r"^\s*[-*•]\s+", re.MULTILINE)
 _PAREN_DIR_RE = re.compile(r"\(([A-Za-z][A-Za-z\s]{1,22})\)")
 _ANGLE_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_:-]*)([^>]*)>")
@@ -330,11 +331,11 @@ _TOKEN_RE = re.compile(rf"{_VALID_BULBUL_TAG_SRC}|\S+")
 
 _URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)]*)?")
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-_OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(?:is\s*|:|-)?\s*([0-9]{4,8})\b")
-_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9][0-9,]*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+_OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code|IFSC\s*code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b")
+_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
 _DATE_RE = re.compile(r"\b([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})\b")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
-_ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.\s*|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
+_ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.(?:(\s+)|([!?]|$))|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
 _REPEATED_PUNCT_RE = re.compile(r"([!?।]){2,}|[!?]{2,}")
 
 _EMOTION_ALIASES = {
@@ -379,6 +380,12 @@ _STEM_REPLACEMENTS = (
     ("→", " gives "), ("⇒", " implies "), ("²", " squared "), ("³", " cubed "),
     ("√", " square root of "), ("∞", " infinity "),
     ("°C", " degrees Celsius "), ("°F", " degrees Fahrenheit "),
+)
+_STEM_HI_REPLACEMENTS = (
+    ("≤", " छोटा या बराबर "), ("≥", " बड़ा या बराबर "),
+    ("≠", " बराबर नहीं "), ("≈", " लगभग "),
+    ("±", " प्लस या माइनस "), ("×", " गुना "), ("÷", " भाग "),
+    ("°C", " डिग्री सेल्सियस "), ("°F", " डिग्री फ़ारेनहाइट "),
 )
 _LANG_MAP = {
     "english": "en", "hindi": "hi", "hinglish": "enhi", "marathi": "mr",
@@ -494,6 +501,7 @@ class SpeakOptions:
     output_audio_bitrate: Optional[str] = None
     dict_id: Optional[str] = None
     pause_sec: float = 0.0
+    pause_override_sec: Optional[float] = None
     max_chars: int = 440
     map_aliases: bool = True
     normalize_textbook: bool = True
@@ -569,7 +577,29 @@ def _ordinal_day(d: int) -> str:
     return f"{d}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(d % 10, 'th') }"
 
 
-def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
+def _is_danda_script(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        (0x0900 <= cp <= 0x097F)
+        or (0x0980 <= cp <= 0x09FF)
+        or (0x0A00 <= cp <= 0x0A7F)
+        or (0x0B00 <= cp <= 0x0B7F)
+    )
+
+
+def _classify_norm_lang(language_code: Optional[str]) -> str:
+    if not language_code:
+        return "en"
+    lc = language_code.strip().lower()
+    if not lc or lc.startswith("en"):
+        return "en"
+    if lc.startswith("hi"):
+        return "hi"
+    return "other"
+
+
+def normalize_indic_text(text: str, language_code: Optional[str] = None) -> Tuple[str, List[SanitizeEvent]]:
+    lang = _classify_norm_lang(language_code)
     events: List[SanitizeEvent] = []
     masks: List[str] = []
 
@@ -586,14 +616,14 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
     if out != before:
         _push_event(events, "normalize_smart_quotes", "smart quotes")
 
-    # ASCII pipe next to Devanagari -> danda
+    # ASCII pipe next to danda-script letters (nearest non-whitespace char, matching Rust)
     chars = list(out)
     changed_pipe = False
     for i, c in enumerate(chars):
         if c == "|":
-            prev_dev = any(0x0900 <= ord(chars[j]) <= 0x097F for j in range(max(0, i - 3), i) if not chars[j].isspace())
-            next_dev = any(0x0900 <= ord(chars[j]) <= 0x097F for j in range(i + 1, min(len(chars), i + 4)) if not chars[j].isspace())
-            if prev_dev or next_dev:
+            prev_ch = next((chars[j] for j in range(i - 1, max(-1, i - 4), -1) if not chars[j].isspace()), None)
+            next_ch = next((chars[j] for j in range(i + 1, min(len(chars), i + 4)) if not chars[j].isspace()), None)
+            if (prev_ch is not None and _is_danda_script(prev_ch)) or (next_ch is not None and _is_danda_script(next_ch)):
                 chars[i] = "।"
                 changed_pipe = True
     if changed_pipe:
@@ -604,21 +634,24 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
         full = m.group(0)
         trimmed_full = full.rstrip(".,;:!?")
         trailing = full[len(trimmed_full) :]
-        host = m.group(1).rstrip(".").replace(".", " dot ")
+        raw_host = m.group(1).rstrip(".")
+        host = raw_host.replace(".", " dot ") if lang == "en" else raw_host
         _push_event(events, "normalize_url", trimmed_full)
         return host + trailing
 
     out = _URL_RE.sub(_url_sub, out)
 
-    def _email_sub(m: re.Match[str]) -> str:
-        _push_event(events, "normalize_email", m.group(0))
-        return f"{m.group(1).replace('.', ' dot ')} at {m.group(2).replace('.', ' dot ')}"
+    if lang == "en":
+        def _email_sub(m: re.Match[str]) -> str:
+            _push_event(events, "normalize_email", m.group(0))
+            return f"{m.group(1).replace('.', ' dot ')} at {m.group(2).replace('.', ' dot ')}"
 
-    out = _EMAIL_RE.sub(_email_sub, out)
+        out = _EMAIL_RE.sub(_email_sub, out)
 
     def _otp_sub(m: re.Match[str]) -> str:
         _push_event(events, "normalize_otp_digits", m.group(0))
-        return f"{m.group(1)} {' '.join(m.group(2))}"
+        is_part = m.group(2) or ""
+        return f"{m.group(1)} {is_part}{' '.join(m.group(3))}"
 
     out = _OTP_RE.sub(_otp_sub, out)
 
@@ -630,28 +663,38 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
         except ValueError:
             return num_str
 
-    def _curr_sub(m: re.Match[str]) -> str:
-        raw_num = m.group(1).replace(",", "")
-        if "." in raw_num and len(raw_num.split(".", 1)[1]) > 2:
-            return m.group(0)
-        unit = (m.group(2) or "").lower()
-        _push_event(events, "normalize_inr_currency", m.group(0))
-        if unit:
-            uw = {"cr": "crore", "crore": "crore", "crores": "crore", "l": "lakh", "lakh": "lakh", "lakhs": "lakh", "k": "thousand"}.get(unit, unit)
+    if lang != "other":
+        def _curr_sub(m: re.Match[str]) -> str:
+            raw_num = m.group(1).replace(",", "")
+            if "." in raw_num and len(raw_num.split(".", 1)[1]) > 2:
+                return m.group(0)
+            unit = (m.group(2) or "").lower()
+            _push_event(events, "normalize_inr_currency", m.group(0))
+            if lang == "hi":
+                if unit:
+                    uw = {"cr": "करोड़", "crore": "करोड़", "crores": "करोड़", "l": "लाख", "lakh": "लाख", "lakhs": "लाख", "k": "हज़ार"}.get(unit, unit)
+                    return f"{raw_num} {uw} रुपये"
+                if "." in raw_num:
+                    whole, frac = raw_num.split(".", 1)
+                    paise = int(frac) * 10 if len(frac) == 1 else int(frac)
+                    return f"{whole} रुपये {paise} पैसे" if paise > 0 else f"{whole} रुपये"
+                return f"{raw_num} रुपये"
+            if unit:
+                uw = {"cr": "crore", "crore": "crore", "crores": "crore", "l": "lakh", "lakh": "lakh", "lakhs": "lakh", "k": "thousand"}.get(unit, unit)
+                if "." in raw_num:
+                    whole, frac = raw_num.split(".", 1)
+                    fw = " ".join(number_to_indian_words(int(d)) for d in frac)
+                    return f"{_safe_words(whole)} point {fw} {uw} rupees"
+                return f"{_safe_words(raw_num)} {uw} rupees"
             if "." in raw_num:
                 whole, frac = raw_num.split(".", 1)
-                fw = " ".join(number_to_indian_words(int(d)) for d in frac)
-                return f"{_safe_words(whole)} point {fw} {uw} rupees"
-            return f"{_safe_words(raw_num)} {uw} rupees"
-        if "." in raw_num:
-            whole, frac = raw_num.split(".", 1)
-            paise = int(frac) * 10 if len(frac) == 1 else int(frac)
-            if paise > 0:
-                return f"{_safe_words(whole)} rupees and {number_to_indian_words(paise)} paise"
-            return f"{_safe_words(whole)} rupees"
-        return f"{_safe_words(raw_num)} rupees"
+                paise = int(frac) * 10 if len(frac) == 1 else int(frac)
+                if paise > 0:
+                    return f"{_safe_words(whole)} rupees and {number_to_indian_words(paise)} paise"
+                return f"{_safe_words(whole)} rupees"
+            return f"{_safe_words(raw_num)} rupees"
 
-    out = _CURRENCY_RE.sub(_curr_sub, out)
+        out = _CURRENCY_RE.sub(_curr_sub, out)
 
     def _is_valid_date(day: int, month: int, year: int) -> bool:
         if month < 1 or month > 12 or day < 1:
@@ -660,30 +703,49 @@ def normalize_indic_text(text: str) -> Tuple[str, List[SanitizeEvent]]:
         max_day = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
         return day <= max_day
 
-    def _date_sub(m: re.Match[str]) -> str:
-        day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
-        if _is_valid_date(day, month, int(year)):
-            _push_event(events, "normalize_in_date", m.group(0))
-            return f"{_ordinal_day(day)} {_MONTHS[month - 1]} {year}"
-        return m.group(0)
+    if lang == "en":
+        def _date_sub(m: re.Match[str]) -> str:
+            day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
+            if _is_valid_date(day, month, int(year)):
+                _push_event(events, "normalize_in_date", m.group(0))
+                return f"{_ordinal_day(day)} {_MONTHS[month - 1]} {year}"
+            return m.group(0)
 
-    out = _DATE_RE.sub(_date_sub, out)
-    out = _PERCENT_RE.sub(lambda m: (_push_event(events, "normalize_percent", m.group(0)) or f"{m.group(1)} percent"), out)
+        out = _DATE_RE.sub(_date_sub, out)
 
-    def _abbrev_sub(m: re.Match[str]) -> str:
-        if m.group(1):
-            rep = {"Dr": "Doctor ", "Mr": "Mister ", "Mrs": "Missus ", "Ms": "Miss ", "Prof": "Professor "}.get(m.group(1))
-            if rep:
-                _push_event(events, "expand_abbreviation", m.group(0).strip())
-                return rep
-        if m.group(2):
-            rep = {"km/hr": "kilometers per hour", "mg/dl": "milligrams per deciliter", "e.g.": "for example", "i.e.": "that is"}.get(m.group(2))
-            if rep:
-                _push_event(events, "expand_abbreviation", m.group(0).strip())
-                return rep
-        return m.group(0)
+    if lang != "other":
+        out = _PERCENT_RE.sub(
+            lambda m: (_push_event(events, "normalize_percent", m.group(0)) or (f"{m.group(1)} प्रतिशत" if lang == "hi" else f"{m.group(1)} percent")),
+            out,
+        )
 
-    out = _ABBREV_RE.sub(_abbrev_sub, out)
+    if lang == "en":
+        def _abbrev_sub(m: re.Match[str]) -> str:
+            if m.group(1):
+                word = {"Dr": "Doctor", "Mr": "Mister", "Mrs": "Missus", "Ms": "Miss", "Prof": "Professor"}.get(m.group(1))
+                if word:
+                    _push_event(events, "expand_abbreviation", m.group(0).strip())
+                    if m.group(2) is not None:
+                        return f"{word}{m.group(2)}"
+                    return f"{word}{m.group(3) if m.group(3) else '.'}"
+            if m.group(4):
+                rep = {"km/hr": "kilometers per hour", "mg/dl": "milligrams per deciliter", "e.g.": "for example", "i.e.": "that is"}.get(m.group(4))
+                if rep:
+                    _push_event(events, "expand_abbreviation", m.group(0).strip())
+                    return rep
+            return m.group(0)
+
+        out = _ABBREV_RE.sub(_abbrev_sub, out)
+    elif lang == "hi":
+        def _hi_abbrev_sub(m: re.Match[str]) -> str:
+            if m.group(1) == "Dr":
+                _push_event(events, "expand_abbreviation", "Dr.")
+                if m.group(2) is not None:
+                    return f"डॉक्टर{m.group(2)}"
+                return f"डॉक्टर{m.group(3) if m.group(3) else '।'}"
+            return m.group(0)
+
+        out = _ABBREV_RE.sub(_hi_abbrev_sub, out)
     out = _REPEATED_PUNCT_RE.sub(lambda m: (_push_event(events, "collapse_punctuation", m.group(0)) or m.group(0)[0]), out)
 
     for idx, tag in enumerate(masks):
@@ -756,6 +818,7 @@ def sanitize_for_bulbul(
     normalize_textbook: bool = True,
     normalize_indic: bool = True,
     strip_all_tags: bool = False,
+    language_code: Optional[str] = None,
 ) -> SanitizedText:
     events: List[SanitizeEvent] = []
     text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
@@ -780,15 +843,33 @@ def sanitize_for_bulbul(
     if text_no_esc_emo != text:
         _push_event(events, "strip_escaped_emotion_tag", "&lt;emotion&gt;")
         text = text_no_esc_emo
+
+    def _esc_snd_sub(m: re.Match[str]) -> str:
+        name = m.group(1).lower()
+        upper = m.group(1).upper()
+        if upper in VALID_SOUND_TAGS or name in _SOUND_ALIASES or name in _VOCAL_BRACKETS:
+            return " "
+        return m.group(0)
+
+    text_no_esc_snd = re.sub(
+        r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+        _esc_snd_sub,
+        text,
+    )
+    if text_no_esc_snd != text:
+        _push_event(events, "strip_escaped_sound_tag", "&#91;SOUND&#93;")
+        text = text_no_esc_snd
+
     # Decode HTML entities BEFORE stripping tags so `&lt;b&gt;` never becomes live `<b>`.
     # Keep query-string `&amp;` as `&` inside URLs before converting prose `&amp;` to " and ".
     before = text
     text = re.sub(
         r"""https?://[^\s<>"')]+""",
-        lambda m: m.group(0).replace("&amp;", "&"),
+        lambda m: m.group(0).replace("&amp;", "&").replace("&AMP;", "&"),
         text,
     )
-    text = text.replace("&amp;", " and ").replace("&nbsp;", " ")
+    text = re.sub(r"(?i)&amp;", " and ", text)
+    text = re.sub(r"(?i)&nbsp;", " ", text)
     text = html.unescape(text)
     if text != before:
         _push_event(events, "decode_html_entities", "HTML entities")
@@ -819,7 +900,13 @@ def sanitize_for_bulbul(
     text = _MD_LINK_RE.sub(r"\1", text)
     text = _MD_HEADING_RE.sub("", text)
     text = _MD_BLOCKQUOTE_RE.sub("", text)
-    text = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or m.group(4) or "", text)
+    text = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or "", text)
+    def _dunder_sub(m: re.Match[str]) -> str:
+        inner = m.group(2)
+        if " " not in inner and all(ch.islower() or ch.isdigit() for ch in inner):
+            return m.group(0)
+        return f"{m.group(1)}{inner}{m.group(3)}"
+    text = _MD_DUNDER_BOLD_RE.sub(_dunder_sub, text)
     text = _MD_ITALIC_RE.sub(r"\1\2\3", text)
     text = _MD_BULLET_RE.sub("", text)
     if text != before:
@@ -879,7 +966,11 @@ def sanitize_for_bulbul(
                 "=" in part or part.lower() in bool_attrs
                 for part in re.findall(r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""", clean_attrs)
             )
-        if looks_like_markup and (name in _HTML_SSML_TAGS or base_tag in _HTML_SSML_TAGS):
+        if looks_like_markup and (
+            name in _HTML_SSML_TAGS
+            or base_tag in _HTML_SSML_TAGS
+            or (bool(attrs) and name in VALID_EMOTION_TAGS)
+        ):
             _push_event(events, "strip_html_ssml_tag", full)
             return " "
         return full
@@ -915,21 +1006,27 @@ def sanitize_for_bulbul(
     text = _BRACKET_TAG_RE.sub(_replace_bracket, text)
 
     if normalize_indic:
-        text, norm_events = normalize_indic_text(text)
+        text, norm_events = normalize_indic_text(text, language_code=language_code)
         for ev in norm_events:
             _push_event(events, ev.rule_id, ev.sample, ev.count)
 
     if normalize_textbook:
+        lang_kind = _classify_norm_lang(language_code)
         before = text
-        for sym, spoken in _STEM_REPLACEMENTS:
-            if sym in text:
-                text = text.replace(sym, spoken)
-        text = _POWER_RE.sub(
-            lambda m: f"{m.group(1)} squared"
-            if m.group(2) == "2"
-            else (f"{m.group(1)} cubed" if m.group(2) == "3" else f"{m.group(1)} to the power {m.group(2)}"),
-            text,
-        )
+        if lang_kind == "en":
+            for sym, spoken in _STEM_REPLACEMENTS:
+                if sym in text:
+                    text = text.replace(sym, spoken)
+            text = _POWER_RE.sub(
+                lambda m: f"{m.group(1)} squared"
+                if m.group(2) == "2"
+                else (f"{m.group(1)} cubed" if m.group(2) == "3" else f"{m.group(1)} to the power {m.group(2)}"),
+                text,
+            )
+        elif lang_kind == "hi":
+            for sym, spoken in _STEM_HI_REPLACEMENTS:
+                if sym in text:
+                    text = text.replace(sym, spoken)
         if text != before:
             _push_event(events, "normalize_stem_symbols", "STEM symbols")
 
@@ -1159,7 +1256,8 @@ def _levenshtein(a: Sequence[object], b: Sequence[object]) -> int:
 
 def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
     def _norm(s: str) -> str:
-        no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", s)
+        folded = _fold_indic_digits(s)
+        no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", folded)
         t = re.sub(r"[.,!?;:\"'()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
         return " ".join(w.lower() for w in t.split())
 
@@ -1305,6 +1403,8 @@ def stitch_wav_buffers(
     *,
     crossfade: bool = True,
     crossfade_ms: float = 15.0,
+    boundaries: Optional[Sequence[str]] = None,
+    pause_override_sec: Optional[float] = None,
 ) -> bytes:
     if not chunks:
         raise ValueError("No WAV chunks to stitch")
@@ -1316,24 +1416,37 @@ def stitch_wav_buffers(
     if len(parsed) == 1:
         return chunks[0]
 
+    def _gap_sec_after(idx: int) -> float:
+        if pause_override_sec is not None:
+            return max(0.0, pause_override_sec)
+        if pause_sec > 0.0:
+            return pause_sec
+        if boundaries and idx < len(boundaries):
+            return {"clause": 0.12, "sentence": 0.26, "paragraph": 0.50, "end": 0.0}.get(boundaries[idx], 0.26)
+        return 0.0
+
     float_chunks = [[s / 32768.0 for s in struct.unpack(f"<{len(pcm)//2}h", pcm)] for _, _, _, pcm in parsed]
-    if not crossfade or pause_sec > 0.0:
+    has_pauses = any(_gap_sec_after(i) > 0.0 for i in range(len(float_chunks) - 1))
+    if not crossfade or has_pauses:
         fade_n = max(2, int(round(0.005 * sr0)))
-        gap = [0.0] * (int(round(sr0 * max(0.0, pause_sec))) * ch0)
         out: List[float] = []
         for idx, fc in enumerate(float_chunks):
             frames = len(fc) // ch0
             n = min(fade_n, frames // 2)
+            prev_gap = _gap_sec_after(idx - 1) if idx > 0 else 0.0
+            next_gap = _gap_sec_after(idx) if idx + 1 < len(float_chunks) else 0.0
             if crossfade and n >= 2:
                 for i in range(n):
                     w_in = 0.5 * (1.0 - math.cos(math.pi * i / (n - 1)))
                     w_out = 1.0 - w_in
                     for c in range(ch0):
-                        fc[i * ch0 + c] *= w_in
-                        fc[(frames - n + i) * ch0 + c] *= w_out
+                        if idx > 0 and prev_gap > 0.0:
+                            fc[i * ch0 + c] *= w_in
+                        if idx + 1 < len(float_chunks) and next_gap > 0.0:
+                            fc[(frames - n + i) * ch0 + c] *= w_out
             out.extend(fc)
-            if idx + 1 < len(float_chunks) and gap:
-                out.extend(gap)
+            if idx + 1 < len(float_chunks) and next_gap > 0.0:
+                out.extend([0.0] * (int(round(sr0 * next_gap)) * ch0))
         return _encode_wav_samples(sr0, ch0, out)
 
     xfade_n = max(2, int(round((crossfade_ms / 1000.0) * sr0)))
@@ -1400,6 +1513,9 @@ class _HttpPool:
                 pass
             self._local.conn = None
 
+    def close(self) -> None:
+        self._reset()
+
     def post_json(self, path: str, headers: Dict[str, str], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
         full_path = f"{self.base_path}{path}"
         for attempt in range(2):
@@ -1410,7 +1526,7 @@ class _HttpPool:
                 data = resp.read()
                 hdrs = {k.lower(): v for k, v in resp.getheaders()}
                 return resp.status, hdrs, data
-            except (http.client.HTTPException, OSError):
+            except (http.client.HTTPException, ConnectionResetError, BrokenPipeError):
                 self._reset()
                 if attempt == 1:
                     raise
@@ -1445,8 +1561,10 @@ class BulbulSafeClient:
         self.clamp_loudness = clamp_loudness
         self._pool = _HttpPool(self.base_url, timeout)
 
-        self._lock = asyncio.Lock()
-        self._cond = asyncio.Condition(self._lock)
+        # Lazily initialize loop-bound asyncio primitives for Python 3.9 compatibility.
+        self._lock: Optional[asyncio.Lock] = None
+        self._cond: Optional[asyncio.Condition] = None
+        self._cond_loop: Optional[asyncio.AbstractEventLoop] = None
         self._in_flight = 0
         self._limit = self.max_in_flight
         self._good_streak = 0
@@ -1460,6 +1578,17 @@ class BulbulSafeClient:
         self._circuit_window = max(4, circuit_window)
         self._circuit_failure_rate = circuit_failure_rate
         self._circuit_cooldown = circuit_cooldown_sec
+
+    def _get_cond(self) -> asyncio.Condition:
+        loop = asyncio.get_running_loop()
+        if self._cond is None or self._cond_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._cond = asyncio.Condition(self._lock)
+            self._cond_loop = loop
+        return self._cond
+
+    def close(self) -> None:
+        self._pool.close()
 
     def prepare_request(self, text: str, opts: SpeakOptions) -> Tuple[Dict[str, object], List[str]]:
         guards: List[str] = []
@@ -1538,8 +1667,9 @@ class BulbulSafeClient:
             return
 
     async def _acquire(self) -> int:
+        cond = self._get_cond()
         while True:
-            async with self._cond:
+            async with cond:
                 self._check_circuit_locked()
                 now = time.monotonic()
                 if now < self._cooldown_until:
@@ -1551,19 +1681,21 @@ class BulbulSafeClient:
                         if self._circuit_state == "half_open":
                             self._half_open_in_flight = True
                         return self._circuit_epoch
-                    await self._cond.wait()
+                    await cond.wait()
                     continue
             await asyncio.sleep(wait)
 
     async def _release(self) -> None:
-        async with self._cond:
+        cond = self._get_cond()
+        async with cond:
             self._in_flight = max(0, self._in_flight - 1)
             if self._circuit_state == "half_open":
                 self._half_open_in_flight = False
-            self._cond.notify_all()
+            cond.notify_all()
 
     async def _record_success(self, epoch: int) -> None:
-        async with self._cond:
+        cond = self._get_cond()
+        async with cond:
             if epoch != self._circuit_epoch:
                 return
             self._outcomes.append(True)
@@ -1578,13 +1710,15 @@ class BulbulSafeClient:
                 self._limit = min(self.max_in_flight, self._limit + 1)
 
     async def _record_rate_limit(self, wait_s: float) -> None:
-        async with self._cond:
+        cond = self._get_cond()
+        async with cond:
             self._good_streak = 0
             self._limit = max(1, int(math.floor(self._limit * 0.7)))
             self._cooldown_until = max(self._cooldown_until, time.monotonic() + wait_s)
 
     async def _record_failure(self, epoch: int) -> None:
-        async with self._cond:
+        cond = self._get_cond()
+        async with cond:
             if epoch != self._circuit_epoch:
                 return
             self._good_streak = 0
@@ -1668,6 +1802,7 @@ class BulbulSafeClient:
             map_aliases=opts.map_aliases,
             normalize_textbook=opts.normalize_textbook,
             normalize_indic=opts.normalize_indic,
+            language_code=opts.language_code,
         )
         if not sanitized.text or not sanitized.has_speakable_text:
             raise ValueError("Input text is empty after sanitization")
@@ -1709,7 +1844,18 @@ class BulbulSafeClient:
                     repairs.append(g)
             retries += att
 
-        audio = stitch_wav_buffers(audio_parts, effective_opts.pause_sec, crossfade=effective_opts.use_crossfade) if codec == "wav" else b"".join(audio_parts)
+        boundaries = [ch.boundary for ch in chunks]
+        audio = (
+            stitch_wav_buffers(
+                audio_parts,
+                effective_opts.pause_sec,
+                crossfade=effective_opts.use_crossfade,
+                boundaries=boundaries,
+                pause_override_sec=effective_opts.pause_override_sec,
+            )
+            if codec == "wav"
+            else b"".join(audio_parts)
+        )
         raw_clipping = inspect_wav_clipping(audio) if codec == "wav" else None
         headroom_applied = False
         if codec == "wav" and (effective_opts.normalize_headroom or effective_opts.target_lufs is not None):
@@ -1747,7 +1893,16 @@ _REFINE_RATIO_BOUNDS: Dict[str, Tuple[float, float]] = {
     "table-to-prose": (0.65, 2.60),
 }
 
-_REFINE_NUM_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+_REFINE_NUM_RE = re.compile(r"\d+(?:\s*,\s*\d+)*(?:\.\d+)?")
+
+
+def _canonicalize_num(raw: str) -> str:
+    s = "".join(ch for ch in raw if not ch.isspace() and ch != ",")
+    if "." in s:
+        whole, frac = s.split(".", 1)
+        trimmed = frac.rstrip("0")
+        s = f"{whole}.{trimmed}" if trimmed else whole
+    return s
 _REFINE_TAG_RE = re.compile(
     r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>"
     r"|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]"
@@ -1835,11 +1990,11 @@ def verify_refinement(
     if strict_numbers:
         orig_nums: Dict[str, int] = {}
         for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(orig_trim)):
-            k = m.group(0).replace(",", "")
+            k = _canonicalize_num(m.group(0))
             orig_nums[k] = orig_nums.get(k, 0) + 1
         cand_nums: Dict[str, int] = {}
         for m in _REFINE_NUM_RE.finditer(_fold_indic_digits(cand_trim)):
-            k = m.group(0).replace(",", "")
+            k = _canonicalize_num(m.group(0))
             cand_nums[k] = cand_nums.get(k, 0) + 1
         missing = sorted(f"{n} ({oc}->{cand_nums.get(n, 0)})" for n, oc in orig_nums.items() if cand_nums.get(n, 0) < oc)
         extra = sorted(f"{n} ({orig_nums.get(n, 0)}->{cc})" for n, cc in cand_nums.items() if cc > orig_nums.get(n, 0))

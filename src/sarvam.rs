@@ -548,18 +548,21 @@ impl SarvamCompanionClient {
         let hazard_confidence = answers["tts_hazard"]["confidence"].as_f64().unwrap_or(0.0);
         let input_tokens = val["usage"]["input_tokens"].as_u64().unwrap_or(0);
 
-        let domain_hint = match domain.as_str() {
-            "edtech" => "edtech",
-            "audiobook" => "audiobook",
-            "news" => "news",
-            _ => "conversational",
+        let domain_candidates: &[&str] = match domain.as_str() {
+            "edtech" => &["edtech", "narration", "documentary", "stories"],
+            "audiobook" => &["audiobook", "stories", "narration", "drama"],
+            "news" => &["news", "documentary", "narration", "formal"],
+            _ => &["conversational", "conversation", "companion", "casual"],
         };
-        let recommended_speaker =
-            crate::voices::list_voices(Some(language_code), Some(domain_hint), None)
-                .into_iter()
-                .next()
-                .map(|v| v.id)
-                .unwrap_or_else(|| crate::voices::recommended_reader(language_code).to_string());
+        let recommended_speaker = domain_candidates
+            .iter()
+            .find_map(|style_hint| {
+                crate::voices::list_voices(Some(language_code), Some(style_hint), None)
+                    .into_iter()
+                    .next()
+                    .map(|v| v.id)
+            })
+            .unwrap_or_else(|| crate::voices::recommended_reader(language_code).to_string());
 
         Ok(PrismTtsAnalysis {
             domain,
@@ -731,11 +734,25 @@ impl SarvamCompanionClient {
         mime: &str,
         language_code: Option<&str>,
     ) -> Result<TranscribeResult, BulbulError> {
+        self.transcribe_with_mode(audio_bytes, filename, mime, language_code, None)
+            .await
+    }
+
+    /// Transcribe audio via `saaras:v3` with an optional mode (e.g. `"verbatim"` or `"codemix"`).
+    pub async fn transcribe_with_mode(
+        &self,
+        audio_bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+        language_code: Option<&str>,
+        mode: Option<&str>,
+    ) -> Result<TranscribeResult, BulbulError> {
         let url = format!("{}/speech-to-text", self.base_url);
         let shared = std::sync::Arc::new(audio_bytes);
         let fname = filename.to_string();
         let mime_owned = mime.to_string();
         let lang_owned = language_code.map(str::to_string);
+        let mode_owned = mode.map(str::to_string);
 
         let body = self
             .send_with_retry(|http| {
@@ -753,6 +770,11 @@ impl SarvamCompanionClient {
                     && lang != "unknown"
                 {
                     form = form.text("language_code", lang.clone());
+                }
+                if let Some(ref m) = mode_owned
+                    && !m.trim().is_empty()
+                {
+                    form = form.text("mode", m.trim().to_string());
                 }
                 http.post(&url).multipart(form)
             })

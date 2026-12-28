@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0",
+  "version": "0.4.1",
   "sanitize_cases": [
     {
       "id": "html_ssml_and_yawn",
@@ -30,6 +30,36 @@
       "input": "<excited>Nice! [LAUGH][/LAUGH]</excited>",
       "must_contain": ["<happy>", "[LAUGH]"],
       "must_not_contain": ["[/LAUGH]", "<excited>"]
+    },
+    {
+      "id": "escaped_sound_tag_blocked",
+      "input": "Hello &#91;LAUGH&#93; and &#x5b;CRY&#x5d; and &lbrack;SIGH&rbrack; world.",
+      "must_contain": ["Hello", "world."],
+      "must_not_contain": ["[LAUGH]", "[CRY]", "[SIGH]"]
+    },
+    {
+      "id": "multiplication_and_dunder_preserved",
+      "input": "Compute 2 * 3 * 4 inside __init__ today.",
+      "must_contain": ["2 * 3 * 4", "__init__"],
+      "must_not_contain": ["2 3 4"]
+    },
+    {
+      "id": "otp_preserves_is",
+      "input": "Your OTP is 482910.",
+      "must_contain": ["OTP is 4 8 2 9 1 0."],
+      "must_not_contain": ["OTP 4 8 2 9 1 0"]
+    },
+    {
+      "id": "currency_trailing_comma_preserved",
+      "input": "Paid ₹500, then left. Call the Dr.",
+      "must_contain": ["five hundred rupees, then left.", "Call the Doctor."],
+      "must_not_contain": ["rupees then"]
+    },
+    {
+      "id": "non_adjacent_pipe_not_danda",
+      "input": "क a | b",
+      "must_contain": ["क a | b"],
+      "must_not_contain": ["।"]
     }
   ],
   "chunk_cases": [
@@ -51,6 +81,12 @@
     {
       "reference": "<b>Exam Tip:</b> Water boils at 100 degrees.",
       "hypothesis": "exam tip water boils at 100 degrees",
+      "expected_wer": 0.0,
+      "expected_cer": 0.0
+    },
+    {
+      "reference": "वर्ष २०२६ में ₹५००",
+      "hypothesis": "वर्ष 2026 में ₹500",
       "expected_wer": 0.0,
       "expected_cer": 0.0
     }

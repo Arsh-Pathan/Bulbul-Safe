@@ -34,7 +34,9 @@ pub use eval::{
     WerCerMetrics, check_duration_anomaly, compare_reports, compute_wer_cer,
     detect_repetition_loops,
 };
-pub use normalizer::{NormalizeEvent, NormalizeResult, normalize_indic_text};
+pub use normalizer::{
+    NormalizeEvent, NormalizeResult, normalize_indic_text, normalize_indic_text_for_lang,
+};
 pub use refiner::{
     RefineMode, RefineOptions, RefineResult, RefinementViolation, build_refine_system_prompt,
     verify_refinement,

@@ -110,7 +110,7 @@ class TestBulbulSafeParity(unittest.TestCase):
         self.assertIn("31/02/2026", bs.normalize_indic_text("31/02/2026")[0])
         self.assertIn("sarvam dot ai. Now?", bs.normalize_indic_text("Visit https://sarvam.ai. Now?")[0])
         self.assertIn(
-            "upi dot example dot com. OTP 4 8 2 9 1 0.",
+            "upi dot example dot com. OTP is 4 8 2 9 1 0.",
             bs.normalize_indic_text("via https://upi.example.com/tx?id=99. OTP is 482910.")[0],
         )
         abbrev = bs.sanitize_for_bulbul("Dr. Mehta 112 mg/dl")
@@ -126,7 +126,7 @@ class TestBulbulSafeParity(unittest.TestCase):
         self.assertIn("[NCERT] and [UPI]", url_amp.text)
 
     def test_verify_refinement_guardrails(self):
-        orig = "The trans-\nformation cost Rs. 1,25,000 on 14/08/2026 near St. Xavier's."
+        orig = "The trans-\nformation cost Rs. 1 , 25 , 000.00 on 14/08/2026 near St. Xavier's."
         cand = "The transformation cost Rs. 125000 on 14/08/2026 near Saint Xavier's."
         self.assertEqual(bs.verify_refinement(orig, cand, mode="spoken"), [])
 

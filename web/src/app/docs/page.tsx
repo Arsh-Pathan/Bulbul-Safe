@@ -577,6 +577,21 @@ export default function DocsPage() {
                           <p className="mt-1 m-0 text-[var(--muted)]">
                             <strong className="text-[var(--ink)]">Guard:</strong> {meta?.guard}
                           </p>
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            <Link
+                              href="/demos/"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--indigo-line)] bg-[var(--indigo-soft)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--indigo)] no-underline hover:opacity-85"
+                            >
+                              <span>Try live in Demos</span>
+                              <ArrowRight className="h-2.5 w-2.5" aria-hidden="true" />
+                            </Link>
+                            <Link
+                              href="/sandbox/"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--surface-muted)]"
+                            >
+                              <span>Test in Sandbox</span>
+                            </Link>
+                          </div>
                           {reqIds.length > 0 && (
                             <div className="mt-3 flex flex-col gap-1.5">
                               {reqIds.map((id) => (

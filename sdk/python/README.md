@@ -1,14 +1,15 @@
 # `bulbul-safe` Python Companion SDK
 
-Stdlib-only Python implementation mirroring the `bulbul-safe v0.4.0` Rust crate. Verified against the shared [`fixtures/parity.json`](../../fixtures/parity.json).
+Stdlib-only Python implementation mirroring the `bulbul-safe v0.4.1` Rust crate. Verified against the shared [`fixtures/parity.json`](../../fixtures/parity.json).
 
 ## Features
 - 224 API-validated `bulbul:v4-pro` speakers with `as-IN` -> `bn-IN` routing
-- Entity-safe HTML/SSML/bracket sanitizer with `&lt;emotion&gt;` neutralization and math/code preservation
-- Indic text normalizer (Indian 2-2-3 numbers, INR, dates, OTPs, URLs, danda)
+- Entity-safe HTML/SSML/bracket sanitizer with `&lt;emotion&gt;` and `&#91;SOUND&#93;` neutralization and math/code preservation
+- Language-aware Indic text normalizer (`en-IN`, `hi-IN`, regional passthrough, multi-script danda)
+- Guarded LLM refinement verifier (`verify_refinement` and `RefinementViolation`) with OCR spacing normalization
 - Unicode scalar chunker (`440` pro / `2450` flash) with emotion stack and tag-safe splitting
-- Persistent `http.client` pooling, `/text-to-speech/stream` endpoint mode (`SpeakOptions(mode="stream")`), AIMD concurrency limiter, cooldown outside the permit slot, RFC 9110 `Retry-After`, and 3-state circuit breaker
-- Ungated K-weighted LUFS estimate, Hann crossfade stitching, `compute_wer_cer`, and `check_duration_anomaly` (full BS.1770-4 gated LUFS, 4x true-peak `dBTP`, edge-silence trim, zero-crossing alignment, and TPDF dithering live in the Rust crate)
+- Persistent `http.client` pooling, `/text-to-speech/stream` endpoint mode (`SpeakOptions(mode="stream")`), punctuation-aware pauses, AIMD concurrency limiter, lazy `asyncio` primitives (Python 3.9+), RFC 9110 `Retry-After`, and 3-state circuit breaker
+- Ungated K-weighted LUFS estimate, Hann crossfade stitching, Indic-digit-folded `compute_wer_cer`, and `check_duration_anomaly` (full BS.1770-4 gated LUFS, 4x true-peak `dBTP`, edge-silence trim, zero-crossing alignment, and TPDF dithering live in the Rust crate)
 
 ## Quickstart
 

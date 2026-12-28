@@ -86,6 +86,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [keyModalOpen, apiKey]);
 
   useEffect(() => {
+    if (!keyModalOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setKeyModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [keyModalOpen]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (document.querySelector("dialog[open]")) return;

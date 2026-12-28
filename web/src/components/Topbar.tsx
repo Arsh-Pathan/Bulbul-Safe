@@ -80,13 +80,13 @@ export function Topbar() {
           <BrandMark className="h-6 w-6 text-[var(--ink)] shrink-0" />
           <span className="text-[1.06rem] font-semibold tracking-tight">Bulbul Safe</span>
           <span className="hidden sm:inline font-mono-code text-[11px] text-[var(--muted)]">
-            v0.4.0
+            v0.4.1
           </span>
         </Link>
 
         <nav
           aria-label="Primary"
-          className="order-3 sm:order-2 flex w-full sm:w-auto items-center justify-center sm:justify-start gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 p-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
+          className="order-3 sm:order-2 flex w-full sm:w-auto items-center justify-start sm:justify-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
         >
           {NAV_ITEMS.map((item) => {
             const active = isRouteActive(item.href);
@@ -95,7 +95,7 @@ export function Topbar() {
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`relative rounded-full px-3.5 py-1.5 text-[13px] font-medium whitespace-nowrap no-underline transition-colors ${
+                className={`relative rounded-full px-2.5 sm:px-3.5 py-1.5 text-[12px] sm:text-[13px] font-medium whitespace-nowrap shrink-0 no-underline transition-colors ${
                   active
                     ? "text-[var(--ink)] [body.high-contrast_&]:text-black"
                     : "text-[var(--muted)] hover:text-[var(--ink)]"

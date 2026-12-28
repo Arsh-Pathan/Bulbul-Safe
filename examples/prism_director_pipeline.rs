@@ -36,6 +36,7 @@ const SAMPLES: &[(&str, &str, &str)] = &[
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
     let live = std::env::args().any(|a| a == "--live");
     println!("bulbul-safe · Sarvam Prism Auto-Director Pipeline\n");
 

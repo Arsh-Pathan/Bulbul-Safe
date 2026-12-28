@@ -125,7 +125,23 @@ fn fold_indic_digits(input: &str) -> String {
 
 fn re_number_tokens() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\d+(?:,\d+)*(?:\.\d+)?").unwrap())
+    R.get_or_init(|| Regex::new(r"\d+(?:\s*,\s*\d+)*(?:\.\d+)?").unwrap())
+}
+
+fn canonicalize_number(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .collect();
+    if let Some((whole, frac)) = s.split_once('.') {
+        let trimmed_frac = frac.trim_end_matches('0');
+        s = if trimmed_frac.is_empty() {
+            whole.to_string()
+        } else {
+            format!("{whole}.{trimmed_frac}")
+        };
+    }
+    s
 }
 
 fn re_control_tag() -> &'static Regex {
@@ -142,7 +158,7 @@ fn extract_number_multiset(text: &str) -> HashMap<String, usize> {
     let folded = fold_indic_digits(text);
     let mut counts: HashMap<String, usize> = HashMap::new();
     for m in re_number_tokens().find_iter(&folded) {
-        let norm = m.as_str().replace(',', "");
+        let norm = canonicalize_number(m.as_str());
         *counts.entry(norm).or_insert(0) += 1;
     }
     counts
@@ -308,7 +324,8 @@ mod tests {
 
     #[test]
     fn accepts_clean_ocr_and_comma_normalized_numbers() {
-        let orig = "The trans-\nformation cost Rs. 1,25,000 on 14/08/2026 near St. Xavier's.";
+        let orig =
+            "The trans-\nformation cost Rs. 1 , 25 , 000.00 on 14/08/2026 near St. Xavier's.";
         let cand = "The transformation cost Rs. 125000 on 14/08/2026 near Saint Xavier's.";
         let v = verify_refinement(orig, cand, &RefineOptions::default());
         assert!(v.is_empty(), "{v:?}");

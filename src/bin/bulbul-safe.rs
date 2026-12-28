@@ -569,13 +569,22 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
 
                 let (mut asr_tx, mut wer, mut cer, mut loops) = (None, None, None, Vec::new());
                 if let Some(ref comp) = companion {
-                    let asr_lang = if case.lang == "as-IN" {
-                        Some("as-IN")
+                    let asr_lang = Some(case.lang.as_str());
+                    let asr_mode = if case.id.contains("hinglish")
+                        || case.category.eq_ignore_ascii_case("hinglish")
+                    {
+                        Some("codemix")
                     } else {
-                        Some(case.lang.as_str())
+                        Some("verbatim")
                     };
                     match comp
-                        .transcribe(res.audio.clone(), "eval.wav", "audio/wav", asr_lang)
+                        .transcribe_with_mode(
+                            res.audio.clone(),
+                            "eval.wav",
+                            "audio/wav",
+                            asr_lang,
+                            asr_mode,
+                        )
                         .await
                     {
                         Ok(tr) => {
@@ -623,7 +632,10 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
                     id: case.id.clone(),
                     category: case.category.clone(),
                     lang: case.lang.clone(),
-                    speaker: case.speaker.clone().unwrap_or_default(),
+                    speaker: case
+                        .speaker
+                        .clone()
+                        .unwrap_or_else(|| bulbul_safe::recommended_reader(&case.lang).to_string()),
                     passed,
                     failures,
                     request_ids: res.request_ids,
@@ -651,7 +663,10 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
                     id: case.id.clone(),
                     category: case.category.clone(),
                     lang: case.lang.clone(),
-                    speaker: case.speaker.clone().unwrap_or_default(),
+                    speaker: case
+                        .speaker
+                        .clone()
+                        .unwrap_or_else(|| bulbul_safe::recommended_reader(&case.lang).to_string()),
                     passed: false,
                     failures,
                     request_ids: vec![],
@@ -755,16 +770,39 @@ async fn run_bench(flags: &HashMap<String, String>, as_json: bool) {
         .get("text")
         .map(String::as_str)
         .unwrap_or("Benchmarking synthesis latency and real-time factor across Indian languages.");
-    let runs = parse_usize_flag(flags, "runs", 4).unwrap_or(4).max(1);
-    let levels: Vec<usize> = flags
-        .get("concurrency")
-        .map(|s| {
-            s.split(',')
-                .filter_map(|n| n.trim().parse::<usize>().ok())
-                .filter(|&n| n >= 1)
-                .collect()
-        })
-        .unwrap_or_else(|| vec![1, 2, 4]);
+    let runs = match parse_usize_flag(flags, "runs", 4) {
+        Ok(n) if n >= 1 => n,
+        Ok(_) => {
+            eprintln!("Invalid --runs: must be >= 1");
+            process::exit(2);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            process::exit(2);
+        }
+    };
+    let levels: Vec<usize> = match flags.get("concurrency") {
+        None => vec![1, 2, 4],
+        Some(s) => {
+            let mut parsed = Vec::new();
+            for part in s.split(',') {
+                match part.trim().parse::<usize>() {
+                    Ok(n) if n >= 1 => parsed.push(n),
+                    _ => {
+                        eprintln!(
+                            "Invalid --concurrency value: '{part}' (expected positive integers)"
+                        );
+                        process::exit(2);
+                    }
+                }
+            }
+            if parsed.is_empty() {
+                eprintln!("--concurrency must contain at least one positive integer");
+                process::exit(2);
+            }
+            parsed
+        }
+    };
     let mode = match flags.get("mode").map(|s| s.to_lowercase()).as_deref() {
         Some("stream") => ApiMode::Stream,
         _ => ApiMode::Rest,
@@ -854,6 +892,10 @@ async fn run_bench(flags: &HashMap<String, String>, as_json: bool) {
             );
         }
     }
+    let total_ok: u64 = rows.iter().map(|r| r["ok"].as_u64().unwrap_or(0)).sum();
+    if total_ok == 0 {
+        process::exit(1);
+    }
 }
 
 async fn run_sync_voices(flags: &HashMap<String, String>, as_json: bool) {
@@ -878,11 +920,21 @@ async fn run_sync_voices(flags: &HashMap<String, String>, as_json: bool) {
             process::exit(1);
         }
     };
+    const VALID_LANG_TAGS: &[&str] = &[
+        "en", "hi", "enhi", "mr", "ta", "te", "kn", "bn", "gu", "pa", "as", "ml", "od",
+    ];
     let re = regex::Regex::new(r"[a-z]+_[a-z]+_[a-z0-9_]+").unwrap();
     let mut live: HashSet<String> = HashSet::new();
     for m in re.find_iter(&body) {
         let s = m.as_str();
-        if s != "invalid_sync_probe" && s != "language_code" && s != "output_audio_codec" {
+        let mut parts = s.split('_');
+        let _name = parts.next();
+        let lang_tag = parts.next().unwrap_or("");
+        if VALID_LANG_TAGS.contains(&lang_tag)
+            && s != "invalid_sync_probe"
+            && s != "language_code"
+            && s != "output_audio_codec"
+        {
             live.insert(s.to_string());
         }
     }
@@ -991,7 +1043,13 @@ async fn run_audit(flags: &HashMap<String, String>) {
                 let _ = fs::write(d.join("probe2_bracket.wav"), &wav);
             }
             let heard = companion
-                .transcribe(wav, "bracket.wav", "audio/wav", Some("en-IN"))
+                .transcribe_with_mode(
+                    wav,
+                    "bracket.wav",
+                    "audio/wav",
+                    Some("en-IN"),
+                    Some("verbatim"),
+                )
                 .await
                 .map(|t| t.transcript)
                 .unwrap_or_else(|e| format!("[STT error: {e}]"));
@@ -1024,7 +1082,13 @@ async fn run_audit(flags: &HashMap<String, String>) {
                 let _ = fs::write(d.join("probe3_html.wav"), &wav);
             }
             let heard = companion
-                .transcribe(wav, "html.wav", "audio/wav", Some("en-IN"))
+                .transcribe_with_mode(
+                    wav,
+                    "html.wav",
+                    "audio/wav",
+                    Some("en-IN"),
+                    Some("verbatim"),
+                )
                 .await
                 .map(|t| t.transcript)
                 .unwrap_or_else(|e| format!("[STT error: {e}]"));
@@ -1299,6 +1363,7 @@ async fn main() {
                 normalize_textbook: !bools.contains("no-stem"),
                 normalize_indic: !bools.contains("no-normalize"),
                 strip_all_tags: bools.contains("strip-tags"),
+                language_code: flags.get("lang").cloned(),
             };
             let res = sanitize_for_bulbul(&input, &opts);
             println!("{}", serde_json::to_string_pretty(&res).unwrap());
@@ -1525,7 +1590,13 @@ async fn main() {
                 normalize_textbook: !bools.contains("no-sanitize"),
                 normalize_indic: !bools.contains("no-normalize") && !bools.contains("no-sanitize"),
                 strip_all_tags: false,
+                language_code: Some(target_lang.clone()),
             };
+
+            let model_name = flags
+                .get("model")
+                .cloned()
+                .unwrap_or_else(|| "bulbul:v4-pro".to_string());
 
             if dry_run {
                 let san = if bools.contains("no-sanitize") {
@@ -1533,19 +1604,42 @@ async fn main() {
                 } else {
                     sanitize_for_bulbul(&text, &sanitize_opts).text
                 };
+                let spec = bulbul_safe::ModelSpec::for_model(&model_name);
+                let effective_max = max_chars.min(spec.api_char_limit.saturating_sub(15));
                 let chunks = chunk_text(
                     &san,
                     &ChunkOptions {
-                        max_chars,
+                        max_chars: effective_max,
                         carry_emotion: true,
                     },
                 );
+                let preview_client = BulbulSafeClient::new(ClientConfig::new("dry-run")).unwrap();
+                let preview_opts = SpeakOptions {
+                    model: model_name.clone(),
+                    mode,
+                    language_code: target_lang.clone(),
+                    speaker: flags.get("speaker").cloned(),
+                    pace,
+                    pitch,
+                    loudness,
+                    speech_sample_rate: sample_rate,
+                    output_audio_codec: codec.clone(),
+                    dict_id: flags.get("dict-id").cloned(),
+                    ..Default::default()
+                };
+                let prep = preview_client.prepare_request(&san, &preview_opts);
                 let payload = json!({
                     "dry_run": true,
+                    "model": model_name,
                     "source_lang": src_lang,
                     "target_lang": target_lang,
-                    "codec": codec,
+                    "routed_language_code": prep.payload.language_code,
+                    "resolved_speaker": prep.payload.speaker,
+                    "codec": prep.payload.output_audio_codec,
+                    "sample_rate": prep.payload.speech_sample_rate,
+                    "loudness": prep.payload.loudness,
                     "mode": mode,
+                    "guards": prep.guards,
                     "chars": san.chars().count(),
                     "chunks": chunks,
                 });
@@ -1713,32 +1807,42 @@ async fn main() {
                 );
                 process::exit(2);
             };
-            let key = std::env::var("SARVAM_API_KEY").unwrap_or_default();
-            if key.trim().is_empty() {
-                eprintln!("SARVAM_API_KEY is not set.");
-                process::exit(1);
-            }
-            let base = flags
-                .get("base-url")
-                .map(|s| s.as_str())
-                .unwrap_or(bulbul_safe::client::DEFAULT_BASE_URL);
-            let companion = SarvamCompanionClient::with_base_url(&key, base).unwrap_or_else(|e| {
-                eprintln!("{e}");
-                process::exit(1);
-            });
+            let mode_str = flags
+                .get("mode")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| "clean-ocr".to_string());
+            let mode = match mode_str.as_str() {
+                "clean-ocr" => bulbul_safe::RefineMode::CleanOcr,
+                "spoken" => bulbul_safe::RefineMode::Spoken,
+                "hinglish" => bulbul_safe::RefineMode::Hinglish,
+                "table-to-prose" | "table" => bulbul_safe::RefineMode::TableToProse,
+                other => {
+                    eprintln!(
+                        "Invalid --mode '{other}' (expected clean-ocr, spoken, hinglish, or table-to-prose)"
+                    );
+                    process::exit(2);
+                }
+            };
+            let cfg = build_config(flags.get("base-url").map(String::as_str));
+            let companion = SarvamCompanionClient::with_base_url(&cfg.api_key, &cfg.base_url)
+                .unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    process::exit(1);
+                });
+            let lang = flags
+                .get("lang")
+                .cloned()
+                .unwrap_or_else(|| "en-IN".to_string());
             let opts = bulbul_safe::RefineOptions {
-                mode: bulbul_safe::RefineMode::parse(
-                    flags.get("mode").map(|s| s.as_str()).unwrap_or("clean-ocr"),
-                ),
-                language_code: flags
-                    .get("lang")
-                    .cloned()
-                    .unwrap_or_else(|| "en-IN".to_string()),
+                mode,
+                language_code: lang.clone(),
                 strict_numbers: !bools.contains("no-strict-numbers"),
             };
-            let res = companion
-                .refine_for_tts(&input, &opts, &SanitizeOptions::default())
-                .await;
+            let san_opts = SanitizeOptions {
+                language_code: Some(lang),
+                ..Default::default()
+            };
+            let res = companion.refine_for_tts(&input, &opts, &san_opts).await;
             if bools.contains("json") {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap());
             } else {

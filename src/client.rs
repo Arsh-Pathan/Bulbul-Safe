@@ -172,8 +172,13 @@ pub struct SpeakOptions {
     pub output_audio_codec: String,
     pub output_audio_bitrate: Option<String>,
     pub dict_id: Option<String>,
-    /// Optional fixed pause override in seconds; `None` uses punctuation-aware pauses.
+    /// Optional fixed pause override in seconds (`0` uses punctuation-aware pauses when `pause_override_sec` is `None`).
     pub pause_sec: f64,
+    /// Explicit pause override: `Some(0.0)` triggers direct 15 ms Hann overlap-add crossfade;
+    /// `None` uses punctuation-aware pauses (or legacy `pause_sec > 0.0`).
+    pub pause_override_sec: Option<f64>,
+    /// Optional pass-through for Sarvam's server-side `enable_preprocessing` flag.
+    pub enable_preprocessing: Option<bool>,
     pub max_chars: usize,
     pub sanitize: SanitizeOptions,
     pub carry_emotion: bool,
@@ -201,6 +206,8 @@ impl Default for SpeakOptions {
             output_audio_bitrate: None,
             dict_id: None,
             pause_sec: 0.0,
+            pause_override_sec: None,
+            enable_preprocessing: None,
             max_chars: 440,
             sanitize: SanitizeOptions::default(),
             carry_emotion: true,
@@ -227,6 +234,8 @@ pub struct TtsPayload {
     pub output_audio_bitrate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dict_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_preprocessing: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -497,6 +506,7 @@ impl ResilienceController {
             }
 
             let notified = self.notify.notified();
+            tokio::pin!(notified);
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.check_circuit()?;
@@ -513,9 +523,11 @@ impl ResilienceController {
                     }
                     return Ok(SlotGuard { ctrl: self, epoch });
                 }
+                // Register waiter BEFORE releasing the mutex so concurrent notify_waiters() cannot be lost.
+                notified.as_mut().enable();
             }
             tokio::select! {
-                _ = notified => {}
+                _ = &mut notified => {}
                 _ = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
         }
@@ -799,6 +811,7 @@ impl BulbulSafeClient {
                 None
             },
             dict_id,
+            enable_preprocessing: opts.enable_preprocessing,
         };
 
         PreparedRequest {
@@ -1092,15 +1105,21 @@ impl BulbulSafeClient {
             || !opts.pitch.is_finite()
             || !opts.loudness.is_finite()
             || opts.target_lufs.is_some_and(|l| !l.is_finite())
+            || !opts.headroom_ceiling_dbfs.is_finite()
+            || opts.headroom_ceiling_dbfs <= -96.0
         {
             return Err(BulbulError::InvalidParameter(
-                "pace/pitch/loudness/target_lufs",
+                "pace/pitch/loudness/target_lufs/headroom_ceiling_dbfs",
             ));
         }
         let codec_check = opts.output_audio_codec.to_lowercase();
         let _ = codec_mime(&codec_check)?;
 
-        let sanitized = sanitize_for_bulbul(long_text, &opts.sanitize);
+        let mut san_opts = opts.sanitize.clone();
+        if san_opts.language_code.is_none() {
+            san_opts.language_code = Some(opts.language_code.clone());
+        }
+        let sanitized = sanitize_for_bulbul(long_text, &san_opts);
         if sanitized.text.is_empty() || !sanitized.has_speakable_text {
             return Err(BulbulError::EmptyText);
         }
@@ -1190,86 +1209,121 @@ impl BulbulSafeClient {
         }
 
         let codec = chunk_opts.output_audio_codec.to_lowercase();
-        let mut audio = if codec == "wav" {
-            if chunk_opts.use_crossfade {
-                let pause_override = if chunk_opts.pause_sec > 0.0 {
+        let (audio, clipping, headroom_applied, dsp_repairs) = if codec == "wav" {
+            let use_crossfade = chunk_opts.use_crossfade;
+            let pause_override = chunk_opts
+                .pause_override_sec
+                .or(if chunk_opts.pause_sec > 0.0 {
                     Some(chunk_opts.pause_sec)
                 } else {
                     None
+                });
+            let pause_sec = chunk_opts.pause_sec;
+            let normalize_headroom = chunk_opts.normalize_headroom;
+            let target_lufs = chunk_opts.target_lufs;
+            let ceiling = chunk_opts.headroom_ceiling_dbfs;
+
+            // Offload CPU-bound stitching, BS.1770-4 K-weighting, and 4x FIR true-peak off Tokio workers.
+            tokio::task::spawn_blocking(move || -> Result<_, BulbulError> {
+                let mut audio = if use_crossfade {
+                    stitch_pcm_crossfade(
+                        &audio_parts,
+                        &boundaries,
+                        pause_override,
+                        &CrossfadeConfig::default(),
+                    )?
+                } else {
+                    stitch_wav_buffers(&audio_parts, pause_sec)?
                 };
-                stitch_pcm_crossfade(
-                    &audio_parts,
-                    &boundaries,
-                    pause_override,
-                    &CrossfadeConfig::default(),
-                )?
-            } else {
-                stitch_wav_buffers(&audio_parts, chunk_opts.pause_sec)?
-            }
-        } else {
-            audio_parts.into_iter().flatten().collect()
-        };
 
-        let raw_clipping = if codec == "wav" {
-            inspect_wav_clipping(&audio).ok()
-        } else {
-            None
-        };
-
-        let mut headroom_applied = false;
-        if codec == "wav" && (chunk_opts.normalize_headroom || chunk_opts.target_lufs.is_some()) {
-            if chunk_opts.use_crossfade || chunk_opts.target_lufs.is_some() {
-                let (processed, applied, before, after) = apply_loudness_and_true_peak(
-                    &audio,
-                    chunk_opts.target_lufs,
-                    chunk_opts.headroom_ceiling_dbfs,
-                )?;
-                if applied {
-                    headroom_applied = true;
-                    repairs.push(format!(
-                        "DSP ceiling/loudness applied (raw {:.2} LUFS / {:.2} dBTP -> {:.2} LUFS / {:.2} dBTP)",
-                        before.integrated_lufs,
-                        before.true_peak_dbtp,
-                        after.integrated_lufs,
-                        after.true_peak_dbtp
-                    ));
-                    audio = processed;
-                }
-            } else {
-                let (limited, applied) =
-                    apply_headroom_ceiling(&audio, chunk_opts.headroom_ceiling_dbfs)?;
-                if applied {
-                    headroom_applied = true;
-                    let raw_clipped = raw_clipping
-                        .as_ref()
-                        .map(|c| c.clipped_samples)
-                        .unwrap_or(0);
-                    repairs.push(format!(
-                        "Applied {:.1} dBFS ceiling (raw_clipped={raw_clipped})",
-                        chunk_opts.headroom_ceiling_dbfs
-                    ));
-                    audio = limited;
-                }
-            }
-        }
-
-        let clipping = if codec == "wav" {
-            if headroom_applied {
-                inspect_wav_clipping(&audio).ok().map(|mut post| {
-                    if let Some(ref raw) = raw_clipping {
-                        post.raw_peak = raw.peak;
-                        post.raw_clipped_samples = raw.clipped_samples;
-                        post.raw_true_peak_dbtp = raw.true_peak_dbtp;
-                        post.raw_lufs = raw.lufs;
+                let mut extra_repairs = Vec::new();
+                let mut headroom_applied = false;
+                let clipping = if normalize_headroom || target_lufs.is_some() {
+                    if use_crossfade || target_lufs.is_some() {
+                        let (processed, applied, before, after) =
+                            apply_loudness_and_true_peak(&audio, target_lufs, ceiling)?;
+                        if applied {
+                            headroom_applied = true;
+                            extra_repairs.push(format!(
+                                "DSP ceiling/loudness applied (raw {:.2} LUFS / {:.2} dBTP -> {:.2} LUFS / {:.2} dBTP)",
+                                before.integrated_lufs,
+                                before.true_peak_dbtp,
+                                after.integrated_lufs,
+                                after.true_peak_dbtp
+                            ));
+                            audio = processed;
+                        }
+                        let raw_parsed = &before;
+                        let post_parsed = &after;
+                        let total_samples = ((post_parsed.duration_sec * post_parsed.sample_rate as f64)
+                            * post_parsed.num_channels as f64)
+                            .round()
+                            .max(1.0);
+                        Some(crate::wav::ClippingReport {
+                            sample_rate: post_parsed.sample_rate,
+                            num_channels: post_parsed.num_channels,
+                            duration_sec: post_parsed.duration_sec,
+                            peak: post_parsed.sample_peak,
+                            rms_db: post_parsed.rms_db,
+                            clipped_samples: post_parsed.clipped_samples,
+                            clip_pct: ((post_parsed.clipped_samples as f64 / total_samples)
+                                * 100.0
+                                * 1000.0)
+                                .round()
+                                / 1000.0,
+                            raw_peak: raw_parsed.sample_peak,
+                            raw_clipped_samples: raw_parsed.clipped_samples,
+                            raw_true_peak_dbtp: raw_parsed.true_peak_dbtp,
+                            true_peak_dbtp: post_parsed.true_peak_dbtp,
+                            raw_lufs: raw_parsed.integrated_lufs,
+                            lufs: post_parsed.integrated_lufs,
+                            dc_offset: post_parsed.dc_offset,
+                            active_speech_ratio: post_parsed.active_speech_ratio,
+                            spectral_hf_ratio: post_parsed.spectral_hf_ratio,
+                        })
+                    } else {
+                        let raw_clipping = inspect_wav_clipping(&audio).ok();
+                        let (limited, applied) = apply_headroom_ceiling(&audio, ceiling)?;
+                        if applied {
+                            headroom_applied = true;
+                            let raw_clipped = raw_clipping
+                                .as_ref()
+                                .map(|c| c.clipped_samples)
+                                .unwrap_or(0);
+                            extra_repairs.push(format!(
+                                "Applied {ceiling:.1} dBFS ceiling (raw_clipped={raw_clipped})"
+                            ));
+                            audio = limited;
+                            inspect_wav_clipping(&audio).ok().map(|mut post| {
+                                if let Some(ref raw) = raw_clipping {
+                                    post.raw_peak = raw.peak;
+                                    post.raw_clipped_samples = raw.clipped_samples;
+                                    post.raw_true_peak_dbtp = raw.true_peak_dbtp;
+                                    post.raw_lufs = raw.lufs;
+                                }
+                                post
+                            })
+                        } else {
+                            raw_clipping
+                        }
                     }
-                    post
-                })
-            } else {
-                raw_clipping
-            }
+                } else {
+                    inspect_wav_clipping(&audio).ok()
+                };
+
+                Ok((audio, clipping, headroom_applied, extra_repairs))
+            })
+            .await
+            .map_err(|e| BulbulError::TaskJoin(e.to_string()))??
         } else {
-            None
+            (
+                audio_parts.into_iter().flatten().collect(),
+                None,
+                false,
+                Vec::new(),
+            )
         };
+        repairs.extend(dsp_repairs);
 
         let total_chunks = reports.len();
         let total_chars: usize = reports.iter().map(|r| r.chars).sum();

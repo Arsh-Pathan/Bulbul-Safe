@@ -13,6 +13,7 @@ use crate::chunker::BoundaryKind;
 use crate::wav::{WavError, encode_wav_pcm16, parse_wav_samples};
 use serde::Serialize;
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioMetrics {
@@ -215,43 +216,46 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// Build 4x polyphase windowed-sinc FIR filter banks (4 phases x 12 taps, Kaiser beta=6.5).
-fn oversample_4x_banks() -> [[f64; 12]; 4] {
-    const TAPS: usize = 48;
-    const HALF: f64 = (TAPS as f64 - 1.0) * 0.5;
-    const BETA: f64 = 6.5;
-    let denom = bessel_i0(BETA);
+/// Build and cache 4x polyphase windowed-sinc FIR filter banks (4 phases x 12 taps, Kaiser beta=6.5).
+fn oversample_4x_banks() -> &'static [[f64; 12]; 4] {
+    static BANKS: OnceLock<[[f64; 12]; 4]> = OnceLock::new();
+    BANKS.get_or_init(|| {
+        const TAPS: usize = 48;
+        const HALF: f64 = (TAPS as f64 - 1.0) * 0.5;
+        const BETA: f64 = 6.5;
+        let denom = bessel_i0(BETA);
 
-    let mut h = [0.0f64; TAPS];
-    for (n, coeff) in h.iter_mut().enumerate() {
-        let t = n as f64 - HALF;
-        let sinc = if t.abs() < 1e-12 {
-            1.0
-        } else {
-            let x = PI * t / 4.0;
-            x.sin() / x
-        };
-        let r = t / HALF;
-        let w = bessel_i0(BETA * (1.0 - r * r).max(0.0).sqrt()) / denom;
-        *coeff = sinc * w;
-    }
-
-    let mut banks = [[0.0f64; 12]; 4];
-    for phase in 0..4 {
-        let mut sum = 0.0;
-        for tap in 0..12 {
-            let c = h[tap * 4 + phase];
-            banks[phase][tap] = c;
-            sum += c;
+        let mut h = [0.0f64; TAPS];
+        for (n, coeff) in h.iter_mut().enumerate() {
+            let t = n as f64 - HALF;
+            let sinc = if t.abs() < 1e-12 {
+                1.0
+            } else {
+                let x = PI * t / 4.0;
+                x.sin() / x
+            };
+            let r = t / HALF;
+            let w = bessel_i0(BETA * (1.0 - r * r).max(0.0).sqrt()) / denom;
+            *coeff = sinc * w;
         }
-        // Normalize each polyphase branch to unity DC gain.
-        if sum.abs() > 1e-12 {
-            for c in &mut banks[phase] {
-                *c /= sum;
+
+        let mut banks = [[0.0f64; 12]; 4];
+        for phase in 0..4 {
+            let mut sum = 0.0;
+            for tap in 0..12 {
+                let c = h[tap * 4 + phase];
+                banks[phase][tap] = c;
+                sum += c;
+            }
+            // Normalize each polyphase branch to unity DC gain.
+            if sum.abs() > 1e-12 {
+                for c in &mut banks[phase] {
+                    *c /= sum;
+                }
             }
         }
-    }
-    banks
+        banks
+    })
 }
 
 /// Compute 4x oversampled true peak in dBTP using a 48-tap Kaiser-sinc polyphase filter.
@@ -273,7 +277,7 @@ pub fn compute_true_peak_dbtp(samples: &[f64], num_channels: u16) -> f64 {
         }
         // Polyphase interpolation across all 4 fractional phases.
         for n in 0..frames {
-            for bank in &banks {
+            for bank in banks {
                 let mut acc = 0.0;
                 for (tap, &coeff) in bank.iter().enumerate() {
                     let idx = n as isize + tap as isize - 6;
@@ -568,7 +572,14 @@ pub fn trim_edge_silence(
     let raw_end = (last_active + tail).min(frames);
     let radius = ((0.005 * sr as f64).round() as usize).max(1);
 
-    let start = find_zero_crossing_frame(samples, ch, raw_start, radius, 0, raw_start.max(1));
+    let start = find_zero_crossing_frame(
+        samples,
+        ch,
+        raw_start,
+        radius,
+        0,
+        (raw_start + radius).min(frames.saturating_sub(1)),
+    );
     let end = find_zero_crossing_frame(
         samples,
         ch,
@@ -581,7 +592,7 @@ pub fn trim_edge_silence(
     samples[start * ch..final_end * ch].to_vec()
 }
 
-fn apply_hann_edge_fades(buf: &mut [f64], ch: usize, fade_frames: usize) {
+fn apply_hann_fade_in(buf: &mut [f64], ch: usize, fade_frames: usize) {
     let frames = buf.len() / ch;
     let n = fade_frames.min(frames / 2);
     if n < 2 {
@@ -589,9 +600,21 @@ fn apply_hann_edge_fades(buf: &mut [f64], ch: usize, fade_frames: usize) {
     }
     for i in 0..n {
         let w_in = 0.5 * (1.0 - (PI * i as f64 / (n - 1) as f64).cos());
-        let w_out = 0.5 * (1.0 + (PI * i as f64 / (n - 1) as f64).cos());
         for c in 0..ch {
             buf[i * ch + c] *= w_in;
+        }
+    }
+}
+
+fn apply_hann_fade_out(buf: &mut [f64], ch: usize, fade_frames: usize) {
+    let frames = buf.len() / ch;
+    let n = fade_frames.min(frames / 2);
+    if n < 2 {
+        return;
+    }
+    for i in 0..n {
+        let w_out = 0.5 * (1.0 + (PI * i as f64 / (n - 1) as f64).cos());
+        for c in 0..ch {
             let tail_idx = (frames - n + i) * ch + c;
             buf[tail_idx] *= w_out;
         }
@@ -650,9 +673,29 @@ pub fn stitch_pcm_crossfade(
                 BoundaryKind::End => 0.0,
             },
         };
-        if next_pause > 0.0 && idx + 1 < chunks.len() {
-            let fade_frames = ((cfg.edge_fade_ms / 1000.0) * sr as f64).round() as usize;
-            apply_hann_edge_fades(&mut s, ch_usize, fade_frames);
+        let prev_pause = if idx > 0 {
+            match safe_override {
+                Some(sec) => sec * 1000.0,
+                None => match boundaries
+                    .get(idx - 1)
+                    .copied()
+                    .unwrap_or(BoundaryKind::Sentence)
+                {
+                    BoundaryKind::Clause => cfg.clause_pause_ms,
+                    BoundaryKind::Sentence => cfg.sentence_pause_ms,
+                    BoundaryKind::Paragraph => cfg.paragraph_pause_ms,
+                    BoundaryKind::End => 0.0,
+                },
+            }
+        } else {
+            0.0
+        };
+        let fade_frames = ((cfg.edge_fade_ms / 1000.0) * sr as f64).round() as usize;
+        if idx > 0 && prev_pause > 0.0 {
+            apply_hann_fade_in(&mut s, ch_usize, fade_frames);
+        }
+        if idx + 1 < chunks.len() && next_pause > 0.0 {
+            apply_hann_fade_out(&mut s, ch_usize, fade_frames);
         }
         trimmed_chunks.push(s);
     }

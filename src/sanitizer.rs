@@ -9,7 +9,7 @@
 //! Preserves prose math comparisons (`if x<y and y>z`), generics (`vector<int>`),
 //! logical OR (`a || b`), and editorial brackets (`[sic]`, `[Note]`, `[1]`).
 
-use crate::normalizer::normalize_indic_text;
+use crate::normalizer::normalize_indic_text_for_lang;
 use regex::Regex;
 use serde::Serialize;
 use std::sync::OnceLock;
@@ -121,6 +121,8 @@ pub struct SanitizeOptions {
     pub normalize_textbook: bool,
     pub normalize_indic: bool,
     pub strip_all_tags: bool,
+    /// Optional BCP-47 language code for language-aware normalization (`hi-IN`, `ta-IN`, `en-IN`, etc.).
+    pub language_code: Option<String>,
 }
 
 impl Default for SanitizeOptions {
@@ -131,6 +133,7 @@ impl Default for SanitizeOptions {
             normalize_textbook: true,
             normalize_indic: true,
             strip_all_tags: false,
+            language_code: None,
         }
     }
 }
@@ -330,11 +333,15 @@ fn re_md_blockquote() -> &'static Regex {
 }
 fn re_md_bold() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|`([^`]+)`").unwrap())
+    R.get_or_init(|| Regex::new(r"\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`").unwrap())
+}
+fn re_md_dunder_bold() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(^|[^\w_])__([^_\n]*\s[^_\n]*|[^_\n]{2,})__([^\w_]|$)").unwrap())
 }
 fn re_md_italic() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)").unwrap())
+    R.get_or_init(|| Regex::new(r"(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*([^\w*]|$)").unwrap())
 }
 fn re_md_bullet() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -371,6 +378,15 @@ fn re_escaped_emotion_tag() -> &'static Regex {
     R.get_or_init(|| {
         Regex::new(
             r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+        )
+        .unwrap()
+    })
+}
+fn re_escaped_sound_tag() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
         )
         .unwrap()
     })
@@ -496,45 +512,52 @@ fn re_url_amp() -> &'static Regex {
     R.get_or_init(|| Regex::new(r#"https?://[^\s<>"')]+"#).unwrap())
 }
 
+fn re_named_entity() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"&([A-Za-z]{2,8});").unwrap())
+}
+
 fn decode_entities(input: &str) -> (String, bool) {
     // Keep query-string `&amp;` intact as `&` inside URLs before converting prose `&amp;` to " and ".
     let mut text = re_url_amp()
         .replace_all(input, |caps: &regex::Captures| {
-            caps[0].replace("&amp;", "&")
+            caps[0].replace("&amp;", "&").replace("&AMP;", "&")
         })
         .into_owned();
-    for (ent, val) in [
-        ("&deg;", "°"),
-        ("&le;", "≤"),
-        ("&ge;", "≥"),
-        ("&ne;", "≠"),
-        ("&times;", "×"),
-        ("&divide;", "÷"),
-        ("&plusmn;", "±"),
-        ("&sup2;", "²"),
-        ("&sup3;", "³"),
-        ("&radic;", "√"),
-        ("&infin;", "∞"),
-        ("&copy;", "©"),
-        ("&nbsp;", " "),
-        ("&quot;", "\""),
-        ("&apos;", "'"),
-        ("&#39;", "'"),
-        ("&rsquo;", "'"),
-        ("&lsquo;", "'"),
-        ("&rdquo;", "\""),
-        ("&ldquo;", "\""),
-        ("&mdash;", " — "),
-        ("&ndash;", " - "),
-        ("&hellip;", "..."),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&amp;", " and "),
-    ] {
-        if text.contains(ent) {
-            text = text.replace(ent, val);
-        }
-    }
+    text = text.replace("&#39;", "'");
+    text = re_named_entity()
+        .replace_all(&text, |caps: &regex::Captures| {
+            match caps[1].to_ascii_lowercase().as_str() {
+                "deg" => "°",
+                "le" => "≤",
+                "ge" => "≥",
+                "ne" => "≠",
+                "times" => "×",
+                "divide" => "÷",
+                "plusmn" => "±",
+                "sup2" => "²",
+                "sup3" => "³",
+                "radic" => "√",
+                "infin" => "∞",
+                "copy" => "©",
+                "nbsp" => " ",
+                "quot" => "\"",
+                "apos" => "'",
+                "rsquo" | "lsquo" => "'",
+                "rdquo" | "ldquo" => "\"",
+                "mdash" => " — ",
+                "ndash" => " - ",
+                "hellip" => "...",
+                "lbrack" => "[",
+                "rbrack" => "]",
+                "lt" => "<",
+                "gt" => ">",
+                "amp" => " and ",
+                _ => return caps[0].to_string(),
+            }
+            .to_string()
+        })
+        .into_owned();
     text = re_numeric_hex_entity()
         .replace_all(&text, |caps: &regex::Captures| {
             u32::from_str_radix(&caps[1], 16)
@@ -614,6 +637,24 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     if text != before_esc_emo {
         push_event(&mut events, "strip_escaped_emotion_tag", "&lt;emotion&gt;");
     }
+    let before_esc_snd = text.clone();
+    text = re_escaped_sound_tag()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let name = caps[1].to_lowercase();
+            let upper = caps[1].to_uppercase();
+            if VALID_SOUND_TAGS.contains(&upper.as_str())
+                || map_sound_alias(&name).is_some()
+                || is_likely_vocal_bracket(&upper)
+            {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    if text != before_esc_snd {
+        push_event(&mut events, "strip_escaped_sound_tag", "&#91;SOUND&#93;");
+    }
     let (decoded, ent_changed) = decode_entities(&text);
     if ent_changed {
         push_event(&mut events, "decode_html_entities", "HTML entities");
@@ -675,10 +716,23 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             caps.get(1)
                 .or_else(|| caps.get(2))
                 .or_else(|| caps.get(3))
-                .or_else(|| caps.get(4))
                 .map(|m| m.as_str())
                 .unwrap_or("")
                 .to_string()
+        })
+        .into_owned();
+    text = re_md_dunder_bold()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let inner = &caps[2];
+            // Preserve Python-style dunder identifiers (`__init__`, `__main__`, etc.).
+            if !inner.contains(' ')
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            {
+                return caps[0].to_string();
+            }
+            format!("{}{inner}{}", &caps[1], &caps[3])
         })
         .into_owned();
     text = re_md_italic().replace_all(&text, "$1$2$3").into_owned();
@@ -766,7 +820,9 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
             let base_tag = name.split(':').next().unwrap_or(name.as_str());
             let looks_like_markup = attrs_look_like_html(attrs);
             if looks_like_markup
-                && (HTML_SSML_TAGS.contains(&name.as_str()) || HTML_SSML_TAGS.contains(&base_tag))
+                && (HTML_SSML_TAGS.contains(&name.as_str())
+                    || HTML_SSML_TAGS.contains(&base_tag)
+                    || (!attrs.is_empty() && VALID_EMOTION_TAGS.contains(&name.as_str())))
             {
                 push_event(&mut events, "strip_html_ssml_tag", full);
                 return " ".to_string();
@@ -820,7 +876,7 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
 
     // 9. Optional Indic / Indian-English text normalization (tags remain masked inside)
     if opts.normalize_indic {
-        let norm = normalize_indic_text(&text);
+        let norm = normalize_indic_text_for_lang(&text, opts.language_code.as_deref());
         if norm.text != text {
             text = norm.text;
             for ev in norm.events {
@@ -829,40 +885,64 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
         }
     }
 
-    // 10. Normalize textbook math/science notation with safe trailing spaces
+    // 10. Language-aware textbook math/science notation with safe trailing spaces
     if opts.normalize_textbook {
+        let lc = opts
+            .language_code
+            .as_deref()
+            .unwrap_or("en-IN")
+            .trim()
+            .to_ascii_lowercase();
         let before_sym = text.clone();
-        for (sym, spoken) in [
-            ("≤", " less than or equal to "),
-            ("≥", " greater than or equal to "),
-            ("≠", " not equal to "),
-            ("≈", " approximately equal to "),
-            ("±", " plus or minus "),
-            ("×", " times "),
-            ("÷", " divided by "),
-            ("→", " gives "),
-            ("⇒", " implies "),
-            ("²", " squared "),
-            ("³", " cubed "),
-            ("√", " square root of "),
-            ("∞", " infinity "),
-            ("°C", " degrees Celsius "),
-            ("°F", " degrees Fahrenheit "),
-        ] {
-            if text.contains(sym) {
-                text = text.replace(sym, spoken);
+        if lc.is_empty() || lc.starts_with("en") {
+            for (sym, spoken) in [
+                ("≤", " less than or equal to "),
+                ("≥", " greater than or equal to "),
+                ("≠", " not equal to "),
+                ("≈", " approximately equal to "),
+                ("±", " plus or minus "),
+                ("×", " times "),
+                ("÷", " divided by "),
+                ("→", " gives "),
+                ("⇒", " implies "),
+                ("²", " squared "),
+                ("³", " cubed "),
+                ("√", " square root of "),
+                ("∞", " infinity "),
+                ("°C", " degrees Celsius "),
+                ("°F", " degrees Fahrenheit "),
+            ] {
+                if text.contains(sym) {
+                    text = text.replace(sym, spoken);
+                }
+            }
+            text = re_power()
+                .replace_all(&text, |caps: &regex::Captures| {
+                    let base = &caps[1];
+                    match &caps[2] {
+                        "2" => format!("{base} squared"),
+                        "3" => format!("{base} cubed"),
+                        exp => format!("{base} to the power {exp}"),
+                    }
+                })
+                .into_owned();
+        } else if lc.starts_with("hi") {
+            for (sym, spoken) in [
+                ("≤", " छोटा या बराबर "),
+                ("≥", " बड़ा या बराबर "),
+                ("≠", " बराबर नहीं "),
+                ("≈", " लगभग "),
+                ("±", " प्लस या माइनस "),
+                ("×", " गुना "),
+                ("÷", " भाग "),
+                ("°C", " डिग्री सेल्सियस "),
+                ("°F", " डिग्री फ़ारेनहाइट "),
+            ] {
+                if text.contains(sym) {
+                    text = text.replace(sym, spoken);
+                }
             }
         }
-        text = re_power()
-            .replace_all(&text, |caps: &regex::Captures| {
-                let base = &caps[1];
-                match &caps[2] {
-                    "2" => format!("{base} squared"),
-                    "3" => format!("{base} cubed"),
-                    exp => format!("{base} to the power {exp}"),
-                }
-            })
-            .into_owned();
         if text != before_sym {
             push_event(&mut events, "normalize_stem_symbols", "STEM symbols");
         }
@@ -1018,5 +1098,52 @@ mod tests {
             "{}",
             url_amp.text
         );
+    }
+
+    #[test]
+    fn blocks_escaped_sound_tags_preserves_mul_dunder_and_strips_attr_emotion() {
+        let snd = sanitize_for_bulbul(
+            "Hello &#91;LAUGH&#93; and &#x5b;CRY&#x5d; and &lbrack;SIGH&rbrack; world.",
+            &SanitizeOptions::default(),
+        );
+        assert!(!snd.text.contains("[LAUGH]"), "{}", snd.text);
+        assert!(!snd.text.contains("[CRY]"), "{}", snd.text);
+        assert!(!snd.text.contains("[SIGH]"), "{}", snd.text);
+
+        let upper_ent = sanitize_for_bulbul(
+            "&LT;b&GT;hi&LT;/b&GT; &AMP; 2 * 3 * 4 in __init__",
+            &SanitizeOptions::default(),
+        );
+        assert!(!upper_ent.text.contains("<b>"), "{}", upper_ent.text);
+        assert!(upper_ent.text.contains("2 * 3 * 4"), "{}", upper_ent.text);
+        assert!(upper_ent.text.contains("__init__"), "{}", upper_ent.text);
+
+        let attr_emo = sanitize_for_bulbul(
+            "<whisper rate=\"slow\">secret</whisper>",
+            &SanitizeOptions::default(),
+        );
+        assert!(!attr_emo.text.contains("<whisper"), "{}", attr_emo.text);
+
+        let ta = sanitize_for_bulbul(
+            "வெப்பநிலை 100°C, விலை ₹500.",
+            &SanitizeOptions {
+                language_code: Some("ta-IN".into()),
+                ..Default::default()
+            },
+        );
+        assert!(!ta.text.contains("Celsius"), "{}", ta.text);
+        assert!(!ta.text.contains("rupees"), "{}", ta.text);
+
+        let hi = sanitize_for_bulbul(
+            "तापमान 100°C, कीमत ₹500.",
+            &SanitizeOptions {
+                language_code: Some("hi-IN".into()),
+                ..Default::default()
+            },
+        );
+        assert!(hi.text.contains("डिग्री सेल्सियस"), "{}", hi.text);
+        assert!(hi.text.contains("रुपये"), "{}", hi.text);
+        assert!(!hi.text.contains("Celsius"), "{}", hi.text);
+        assert!(!hi.text.contains("rupees"), "{}", hi.text);
     }
 }

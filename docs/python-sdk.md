@@ -10,19 +10,21 @@ pip install ./sdk/python
 
 Or vendor `sdk/python/bulbul_safe.py` directly into your project.
 
-## Parity With Rust `v0.4.0`
+## Parity With Rust `v0.4.1`
 
 | Area | Status |
 |---|---|
 | 224-speaker catalog & `as-IN` -> `bn-IN` routing | Matching |
-| Entity-safe sanitizer & `&lt;emotion&gt;` neutralization | Matching (`fixtures/parity.json`) |
-| Math (`x<y`, `vector<int>`, `a \|\| b`) & editorial bracket (`[sic]`) preservation | Matching (`fixtures/parity.json`) |
-| Indic normalizer (INR, lakh/crore, dates, OTPs, URLs, danda) | Matching |
+| Entity-safe sanitizer & `&lt;emotion&gt;` / `&#91;SOUND&#93;` neutralization | Matching (`fixtures/parity.json`) |
+| Math (`x<y`, `2 * 3 * 4`, `__init__`, `vector<int>`, `a \|\| b`) & `[sic]`/`[NCERT]` | Matching (`fixtures/parity.json`) |
+| Language-aware Indic normalizer (`en-IN`, `hi-IN`, regional passthrough, 4 danda scripts) | Matching |
+| Guarded LLM refinement verifier (`verify_refinement`, `RefinementViolation`) | Matching |
 | Unicode chunker (`440` pro / `2450` flash, `tag_reserve`, emotion stack) | Matching (`fixtures/parity.json`) |
-| AIMD limiter, shared cooldown outside slot, RFC 9110 `Retry-After` | Matching |
-| 3-state circuit breaker (`CircuitOpenError`) | Matching |
+| Punctuation-aware pauses, `pause_override_sec`, AIMD limiter, RFC 9110 `Retry-After` | Matching |
+| 3-state circuit breaker (`CircuitOpenError`), lazy `asyncio.Lock`/`Condition` (Python 3.9+) | Matching |
+| Indic-digit-folded `compute_wer_cer` | Matching (`fixtures/parity.json`) |
 | Persistent `http.client` pooling, `/text-to-speech/stream` endpoint mode (`SpeakOptions(mode="stream")`) | Matching (buffered response body) |
-| Acoustic DSP (`compute_wer_cer`, `check_duration_anomaly`, Hann crossfade, LUFS) | Partial: Python computes ungated K-weighted LUFS and skips 4x dBTP, `-52 dBFS` trim, zero-crossing alignment, TPDF dither, and `active_speech_ratio` checks (full pipeline lives in Rust) |
+| Acoustic DSP (`check_duration_anomaly`, Hann crossfade, LUFS) | Partial: Python computes ungated K-weighted LUFS and skips 4x dBTP, `-52 dBFS` trim, zero-crossing alignment, TPDF dither, and `active_speech_ratio` checks (full pipeline lives in Rust) |
 
 ## Typed Exceptions
 

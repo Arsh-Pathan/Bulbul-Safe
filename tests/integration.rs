@@ -1,9 +1,11 @@
+#[cfg(feature = "companion")]
+use axum::routing::get;
 use axum::{
     Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::post,
 };
 use base64::Engine;
 #[cfg(feature = "companion")]
@@ -482,4 +484,69 @@ async fn embeddings_sort_by_index_and_refiner_falls_back_on_violation() {
     assert!(!bad.violations.is_empty());
     assert!(bad.text.contains("one lakh twenty-five thousand rupees"));
     assert!(!bad.text.contains("<angry>"));
+}
+
+#[cfg(feature = "companion")]
+#[tokio::test]
+async fn prism_ranked_fallback_and_saaras_mode_wiring() {
+    let captured_mode = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let mode_ref = captured_mode.clone();
+
+    let app = Router::new()
+        .route(
+            "/v2/systemone",
+            post(|| async {
+                Json(json!({
+                    "answers": {
+                        "domain": { "choice": "conversational", "confidence": 0.91, "probabilities": { "conversational": 0.91 } },
+                        "has_stem": { "noul": 0.12 },
+                        "tts_hazard": { "score": 0.4 }
+                    },
+                    "usage": { "input_tokens": 22 }
+                }))
+            }),
+        )
+        .route(
+            "/speech-to-text",
+            post(move |body: axum::body::Bytes| {
+                let m = mode_ref.clone();
+                async move {
+                    let s = String::from_utf8_lossy(&body).to_string();
+                    *m.lock().await = s;
+                    Json(json!({ "transcript": "hello world" }))
+                }
+            }),
+        );
+
+    let base_url = spawn_mock(app).await;
+    let client = SarvamCompanionClient::with_base_url("mock_key", base_url).unwrap();
+
+    // Bengali has *_bn_conversation (not *_conversational); ranked fallback must pick it cleanly.
+    let prism = client
+        .prism_analyze_tts("নমস্কার বন্ধু", "bn-IN")
+        .await
+        .unwrap();
+    assert!(
+        prism.recommended_speaker.contains("_bn_"),
+        "expected native bn voice, got {}",
+        prism.recommended_speaker
+    );
+
+    // transcribe_with_mode must send mode field in multipart form
+    let tx = client
+        .transcribe_with_mode(
+            make_wav_bytes(&[1000; 200], 22050),
+            "test.wav",
+            "audio/wav",
+            Some("en-IN"),
+            Some("verbatim"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tx.transcript, "hello world");
+    let raw = captured_mode.lock().await;
+    assert!(
+        raw.contains("verbatim"),
+        "missing mode field in multipart: {raw}"
+    );
 }

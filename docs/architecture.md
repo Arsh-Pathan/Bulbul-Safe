@@ -6,18 +6,26 @@
 Raw text / HTML / Markdown / PDF
         |
         v
+[0] Optional Guarded LLM Refiner (src/refiner.rs, feature = "companion")
+    - sarvam-105b-conversations proposal at temperature 0.0
+    - Deterministic Indic-digit-folded numeric, tag-injection, length & preamble verification
+    - Automatic fallback to deterministic sanitize_for_bulbul on any violation
+        |
+        v
 [1] Sanitizer (src/sanitizer.rs)
-    - Neutralizes escaped &lt;emotion&gt; tags before entity decode
-    - Strips comments, DOCTYPE, script/style, allowlisted HTML/SSML
-    - Preserves math comparisons (x<y), generics (vector<int>), a || b, [sic]/[Note]
+    - Neutralizes escaped &lt;emotion&gt; &amp; &#91;SOUND&#93; tags before entity decode
+    - Strips comments, DOCTYPE, script/style, allowlisted HTML/SSML, attributed emotion tags
+    - Preserves math comparisons (x<y), 2 * 3 * 4, __init__, vector<int>, a || b, [sic]/[NCERT]
     - Maps vocal cue aliases, drops unknown [BRACKET] directives
     - Emits structured SanitizeEvent records
         |
         v
-[2] Indic Text Normalizer (src/normalizer.rs)
+[2] Language-Aware Indic Text Normalizer (src/normalizer.rs)
     - Masks Bulbul <emotion> / [SOUND] tags during rewrites
-    - Expands Indian 2-2-3 lakh/crore numbers, INR, %, DD/MM/YYYY dates
-    - Spaces OTP/PIN digits, normalizes URLs, emails, smart quotes, Devanagari danda
+    - en-IN: Indian 2-2-3 lakh/crore numbers, INR, %, DD/MM/YYYY dates, URLs/emails
+    - hi-IN: Hindi currency (रुपये/लाख/करोड़), %, डॉक्टर, STEM terms
+    - Other Indic scripts: punctuation/OTP/URL cleanup only (never splices English words)
+    - Supports Devanagari, Bengali/Assamese, Gurmukhi, and Odia danda repair
         |
         v
 [3] Unicode Chunker (src/chunker.rs)
@@ -60,7 +68,7 @@ Raw text / HTML / Markdown / PDF
 
 ## Feature Flags
 
-- `default = ["companion"]` — Enables `src/sarvam.rs` (`Document AI`, `mayura:v1`, `sarvam-translate:v1`, `sarvam-105b`, `saaras:v3`) and `reqwest/multipart`.
+- `default = ["companion"]` — Enables `src/sarvam.rs` (`Document AI`, `mayura:v1`, `sarvam-translate:v1`, `sarvam-105b-conversations`, `sarvam-prism`, `dictate-v1`, `embeddinggemma-2`, `saaras:v3`) and `reqwest/multipart`.
 - `--no-default-features` — Compiles only the core `bulbul:v4-pro` / `v4-flash` TTS client, sanitizer, normalizer, chunker, DSP, and eval harness.
 
 ## Parity Strategy

@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, Download } from "lucide-react";
+import { ArrowRight, Download, ExternalLink } from "lucide-react";
 import { IndianFlourish } from "@/components/Icons";
 
+const YOUTUBE_ID = "OGd7jzOX5xQ";
+const YOUTUBE_URL = `https://youtu.be/${YOUTUBE_ID}`;
 const VIDEO_URL =
   "https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4";
 
@@ -17,16 +19,15 @@ const CHAPTERS = [
 ];
 
 export default function DemoPage() {
-  const videoRef = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(0);
-  const [videoError, setVideoError] = useState(false);
+  const [autoPlay, setAutoPlay] = useState(false);
 
   const seek = (sec: number) => {
     setActive(sec);
-    if (!videoRef.current) return;
-    videoRef.current.currentTime = sec;
-    videoRef.current.play().catch(() => {});
+    setAutoPlay(true);
   };
+
+  const embedSrc = `https://www.youtube-nocookie.com/embed/${YOUTUBE_ID}?rel=0&start=${active}${autoPlay ? "&autoplay=1" : ""}`;
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
@@ -52,25 +53,14 @@ export default function DemoPage() {
         className="mt-8 flex flex-col gap-5"
       >
         <div className="overflow-hidden rounded-3xl border border-[#26293d] bg-[#0d0f18] shadow-xl">
-          <video
-            ref={videoRef}
-            controls
-            playsInline
-            preload="metadata"
-            onError={() => setVideoError(true)}
-            className="block aspect-video w-full bg-[#0d0f18]"
-          >
-            <source src={VIDEO_URL} type="video/mp4" />
-            Your browser cannot play inline MP4 video.
-          </video>
-          {videoError && (
-            <div
-              role="alert"
-              className="border-t border-[#26293d] bg-[#161926] px-5 py-3 text-center text-xs text-slate-200"
-            >
-              Video stream failed to load. Use the MP4 button below to open or download it directly.
-            </div>
-          )}
+          <iframe
+            key={`${active}-${autoPlay}`}
+            src={embedSrc}
+            title="Bulbul Safe 97-second walkthrough with live bulbul:v4-pro audio"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowFullScreen
+            className="block aspect-video w-full border-0 bg-[#0d0f18]"
+          />
         </div>
 
         {/* Calm chapter strip + download */}
@@ -96,15 +86,26 @@ export default function DemoPage() {
             })}
           </div>
 
-          <a
-            href={VIDEO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium no-underline"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            MP4
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={YOUTUBE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium no-underline"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              Watch on YouTube
+            </a>
+            <a
+              href={VIDEO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium no-underline"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Download MP4 (1080p)
+            </a>
+          </div>
         </div>
 
         {/* Minimal 4-metric bar */}

@@ -27,13 +27,50 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower_http::services::ServeDir;
 
 const MAX_CHAPTER_CHARS: usize = 12_000;
 const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SESSION_CLIENTS: usize = 64;
+const DEFAULT_KEY_RATE_LIMIT_PER_MIN: usize = 30;
+
+struct RateLimiter {
+    buckets: HashMap<String, VecDeque<Instant>>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, ip: &str, max_per_min: usize) -> bool {
+        let now = Instant::now();
+        let cutoff = Duration::from_secs(60);
+        if self.buckets.len() > 256 {
+            self.buckets.retain(|_, q| {
+                q.back()
+                    .is_some_and(|t| now.saturating_duration_since(*t) < cutoff)
+            });
+        }
+        let q = self.buckets.entry(ip.to_string()).or_default();
+        while let Some(front) = q.front() {
+            if now.saturating_duration_since(*front) >= cutoff {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        if q.len() >= max_per_min {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
 
 #[derive(Clone)]
 struct CachedSession {
@@ -80,12 +117,42 @@ struct AppState {
     default_client: Option<BulbulSafeClient>,
     default_companion: Option<SarvamCompanionClient>,
     raw_http: reqwest::Client,
+    raw_semaphore: Arc<Semaphore>,
+    rate_limiter: Arc<Mutex<RateLimiter>>,
     session_clients: Arc<RwLock<SessionCache>>,
     static_dir: PathBuf,
     audit_evidence_path: Option<PathBuf>,
 }
 
 impl AppState {
+    fn client_ip(headers: &HeaderMap) -> String {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_string()
+    }
+
+    async fn enforce_default_key_rate_limit(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(), (StatusCode, Json<Value>)> {
+        if self.header_key(headers).is_some() || self.default_api_key.is_empty() {
+            return Ok(());
+        }
+        let ip = Self::client_ip(headers);
+        let mut rl = self.rate_limiter.lock().await;
+        if !rl.allow(&ip, DEFAULT_KEY_RATE_LIMIT_PER_MIN) {
+            return Err(err_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Server demo rate limit reached (30 req/min). Add your own Sarvam API key via the API Key button for unlimited testing.",
+            ));
+        }
+        Ok(())
+    }
     fn header_key(&self, headers: &HeaderMap) -> Option<String> {
         headers
             .get("x-sarvam-api-key")
@@ -180,6 +247,8 @@ struct SandboxReq {
     normalize_textbook: bool,
     #[serde(default = "default_true")]
     carry_emotion: bool,
+    #[serde(default)]
+    language_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +484,7 @@ async fn sandbox(Json(req): Json<SandboxReq>) -> Result<Json<Value>, (StatusCode
         normalize_textbook: req.normalize_textbook,
         normalize_indic: req.normalize_indic,
         strip_all_tags: false,
+        language_code: req.language_code.clone(),
     };
     let san = sanitize_for_bulbul(&req.text, &opts);
     let chunks = chunk_text(
@@ -504,10 +574,22 @@ async fn narrate(
         ));
     }
 
+    st.enforce_default_key_rate_limit(&headers).await?;
     let style = parse_translate_style(&req.translation_style);
 
     // Raw bypass mode (bulbul-safe: OFF) for direct side-by-side comparison
     if !req.bulbul_safe {
+        let _raw_permit = st
+            .raw_semaphore
+            .acquire()
+            .await
+            .map_err(|_| err_json(StatusCode::SERVICE_UNAVAILABLE, "Raw limiter closed"))?;
+        if !req.pace.is_finite() || !req.loudness.is_finite() {
+            return Err(err_json(
+                StatusCode::BAD_REQUEST,
+                "pace and loudness must be finite numbers.",
+            ));
+        }
         let api_key = st
             .resolve_key(&headers)
             .ok_or_else(|| err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY"))?;
@@ -708,8 +790,14 @@ async fn narrate(
             language_code: req.source_lang.clone(),
             strict_numbers: true,
         };
+        let refine_san_opts = SanitizeOptions {
+            normalize_textbook: req.normalize_textbook,
+            normalize_indic: req.normalize_textbook,
+            language_code: Some(req.source_lang.clone()),
+            ..Default::default()
+        };
         let refined = companion
-            .refine_for_tts(&working_text, &refine_opts, &SanitizeOptions::default())
+            .refine_for_tts(&working_text, &refine_opts, &refine_san_opts)
             .await;
         if refined.used_llm {
             pre_repairs.push(format!("llm_refine ({})", refined.mode));
@@ -719,15 +807,17 @@ async fn narrate(
         working_text = refined.text;
     }
     if should_translate {
-        // Strip markup only before translation so English STEM expansions aren't baked into pre-translation prose.
+        // Strip non-Bulbul markup before translation while preserving valid Bulbul emotion tags
+        // so translate_with_style can mask and restore them across translation.
         let pre_clean = sanitize_for_bulbul(
             &working_text,
             &SanitizeOptions {
                 enabled: true,
-                map_aliases: false,
+                map_aliases: true,
                 normalize_textbook: false,
                 normalize_indic: false,
-                strip_all_tags: true,
+                strip_all_tags: false,
+                language_code: Some(req.source_lang.clone()),
             },
         );
         pre_repairs.extend(pre_clean.repairs);
@@ -757,6 +847,7 @@ async fn narrate(
             normalize_textbook: req.normalize_textbook,
             normalize_indic: req.normalize_textbook,
             strip_all_tags: false,
+            language_code: Some(req.target_lang.clone()),
         },
         ..Default::default()
     };
@@ -1052,6 +1143,7 @@ async fn refine_text(
             format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
+    st.enforce_default_key_rate_limit(&headers).await?;
     let safe_lang = validate_lang_code(&req.language_code);
     let companion = st.resolve_companion(&headers).await?;
     let opts = RefineOptions {
@@ -1059,9 +1151,11 @@ async fn refine_text(
         language_code: safe_lang.to_string(),
         strict_numbers: req.strict_numbers,
     };
-    let result = companion
-        .refine_for_tts(text, &opts, &SanitizeOptions::default())
-        .await;
+    let san_opts = SanitizeOptions {
+        language_code: Some(safe_lang.to_string()),
+        ..Default::default()
+    };
+    let result = companion.refine_for_tts(text, &opts, &san_opts).await;
     Ok(Json(json!({
         "ok": true,
         "model": result.model,
@@ -1217,6 +1311,8 @@ async fn main() {
         default_client,
         default_companion,
         raw_http,
+        raw_semaphore: Arc::new(Semaphore::new(4)),
+        rate_limiter: Arc::new(Mutex::new(RateLimiter::new())),
         session_clients: Arc::new(RwLock::new(SessionCache::new())),
         static_dir: static_dir.clone(),
         audit_evidence_path,

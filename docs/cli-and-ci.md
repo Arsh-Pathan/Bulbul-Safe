@@ -13,11 +13,21 @@ bulbul-safe voices --domain audiobook
 ```
 
 ### `sanitize`
-Run the sanitizer and Indic normalizer offline.
+Run the sanitizer and language-aware Indic normalizer offline.
 
 ```bash
-bulbul-safe sanitize "<b>Note:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN]"
+bulbul-safe sanitize "<b>Note:</b> Dr. Rao paid ₹1,25,000 on 14/08/2026. [YAWN]" --lang en-IN
+bulbul-safe sanitize "வெப்பநிலை 100°C, விலை ₹500." --lang ta-IN
 ```
+
+### `refine`
+Run optional guarded LLM pre-flight refinement via `sarvam-105b-conversations` (`temperature: 0.0`) with deterministic numeric/tag/length/preamble guardrails and automatic fallback to `sanitize_for_bulbul`. Loads `.env` automatically.
+
+```bash
+bulbul-safe refine "The trans-\nformation cost Rs. 1,25,000 near St. Xavier's." --mode clean-ocr --lang en-IN --json
+```
+
+Supported `--mode` values: `clean-ocr`, `spoken`, `hinglish`, `table-to-prose` (exit code `2` on invalid mode).
 
 ### `parse`
 Extract reading-order text from a PDF or scanned image via Sarvam Document AI (skips running headers, footers, and page numbers).
@@ -89,8 +99,10 @@ Refresh/inspect speaker catalog metadata from the API.
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on every push and pull request:
 1. `cargo fmt --all -- --check`
-2. `cargo check --lib --no-default-features`
-3. `cargo clippy --all-targets -- -D warnings`
-4. `cargo test --all-targets`
-5. `cargo build --release --bin bulbul-safe`
-6. `python -m unittest discover -s sdk/python -v`
+2. `cargo test --no-default-features`
+3. `cargo test --doc`
+4. `cargo clippy --all-targets -- -D warnings`
+5. `cargo test --all-targets`
+6. `cargo build --release --bin bulbul-safe`
+7. `python -m unittest discover -s sdk/python -v`
+8. `npm ci && npm run build` (static export in `web/`)

@@ -2,7 +2,7 @@
 
 An accessible regional-language textbook and book reader built with the [`bulbul-safe`](../../README.md) Rust crate and Axum.
 
-It converts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` chapters into stitched audio across 11 Indian languages + English, and also hosts the interactive `/docs` sandbox and `/demo` walkthrough page.
+It converts PDFs, scanned textbook photos, `.txt`, `.md`, and `.html` chapters into stitched audio across 11 Indian languages + English, and hosts the interactive `/demos`, `/sandbox`, `/docs`, and `/demo` pages.
 
 ## Run Locally
 
@@ -11,6 +11,8 @@ From the repository root (set `SARVAM_API_KEY` in `.env` or enter it through the
 ```bash
 cargo run --example drishtibook
 # Demo App:   http://localhost:3000/
+# Demos A/B:  http://localhost:3000/demos
+# Sandbox:    http://localhost:3000/sandbox
 # Docs:       http://localhost:3000/docs
 # Demo Video: http://localhost:3000/demo
 ```
@@ -29,7 +31,16 @@ Live deployment: [`https://bulbul-safe.code-host.online`](https://bulbul-safe.co
 - **Operational Safeguards:** Shared `BulbulSafeClient` with bounded FIFO `SessionCache` (64 keys), aligned `10 MiB` upload / `15 MiB` body limits, upstream HTTP status forwarding, and a `12,000`-character chapter cap.
 
 ## Routes
-- `/` — DrishtiBook reader
-- `/docs` — `bulbul-safe` documentation, live `POST /api/sandbox` inspector, and `GET /api/audit-evidence` 10-probe explorer
-- `/demo` — Inline 1080p walkthrough video streaming from GitHub Release `v0.4.0`
-- `/api/health`, `/api/voices`, `/api/sandbox`, `/api/audit-evidence`, `/api/parse-document`, `/api/preview-voice`, `/api/narrate`, `/api/study-aid`, `/api/doubt`
+- `/` — Bulbul Safe hero & DrishtiBook reader
+- `/demos` — Interactive Raw OFF vs Guarded ON showcase (6 workloads)
+- `/sandbox` — Live zero-key sanitizer, Indic normalizer, and Unicode chunker inspector
+- `/docs` — `bulbul-safe` documentation and `GET /api/audit-evidence` 10-probe explorer
+- `/demo` — Inline YouTube walkthrough player with MP4 download link
+- `/api/health`, `/api/voices`, `/api/sandbox`, `/api/audit-evidence`, `/api/parse-document`, `/api/preview-voice`, `/api/narrate`, `/api/study-aid`, `/api/doubt`, `/api/prism-analyze`, `/api/dictate`, `/api/refine`
+
+## Rebuilding Frontend Assets
+```bash
+cd web && npm ci && npm run build
+rm -rf ../examples/drishtibook/static/*
+cp -r out/* ../examples/drishtibook/static/
+```

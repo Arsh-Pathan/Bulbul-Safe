@@ -191,14 +191,20 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
     ]) as usize;
 
     let start = data_pos + 8;
-    let end = start
-        .checked_add(data_len)
-        .unwrap_or(buf.len())
-        .min(buf.len());
-    let pcm = &buf[start..end];
     let frame_align = (num_channels as usize)
         .checked_mul(2)
         .ok_or(WavError::SizeOverflow)?;
+    let end = if data_len == 0 && start < buf.len() {
+        // HTTP streaming WAV responses sometimes emit a 0 data-chunk length placeholder.
+        let avail = buf.len() - start;
+        start + avail - (avail % frame_align)
+    } else {
+        start
+            .checked_add(data_len)
+            .unwrap_or(buf.len())
+            .min(buf.len())
+    };
+    let pcm = &buf[start..end];
     if !pcm.len().is_multiple_of(frame_align) {
         return Err(WavError::OddPcmLength(pcm.len()));
     }

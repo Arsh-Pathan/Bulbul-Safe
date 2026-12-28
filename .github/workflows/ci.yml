@@ -17,8 +17,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Check core crate without companion feature
-        run: cargo check --lib --no-default-features
+      - name: Check and test core crate without companion feature
+        run: cargo test --no-default-features
+      - name: Run doc tests
+        run: cargo test --doc
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Run unit, integration, and parity tests
