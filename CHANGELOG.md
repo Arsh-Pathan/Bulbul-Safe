@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.4.1 (Build Week Day 3-4) — 2026-12-28
+
+### Added
+- `src/refiner.rs`: Optional LLM raw-text refinement layer (`sarvam-105b-conversations` at `temperature: 0.0`) with 4 modes (`clean-ocr`, `spoken`, `hinglish`, `table-to-prose`) and deterministic zero-hallucination/zero-tag-injection guardrails (`verify_refinement`), automatic fallback to `sanitize_for_bulbul`, CLI subcommand `bulbul-safe refine`, `POST /api/refine`, and optional `refine`/`refine_mode` on `/api/narrate`.
+- `sdk/python/bulbul_safe.py`: Stdlib parity for `verify_refinement` and `RefinementViolation`, plus explicit vocal/stage-direction allowlist and `&amp;` query-URL handling.
+- Interactive `/demos/` A/B workbench (`web/src/app/demos/page.tsx`) with 6 live workloads, editable input + Reset, one-click `Run A/B`, `Run Sarvam Prism`, `Refine (LLM)`, and expected raw HTTP 400 explanations.
+- 5 new runnable examples (`examples/prescription_care_voice.rs`, `examples/ci_eval_gate.rs`, `examples/prism_director_pipeline.rs`, `sdk/python/examples/voice_agent_quickstart.py`, `sdk/python/examples/batch_upi_alerts.py`) bringing the repo to 10 examples total.
+- Reader `Refine (LLM)` button and mode selector in `web/src/app/page.tsx`.
+- Integration test in `tests/integration.rs` covering out-of-order `embeddinggemma-2` index sorting, valid LLM refinement acceptance, and deterministic fallback on altered numbers + injected tags.
+
+### Fixed
+- `src/sanitizer.rs` & `sdk/python/bulbul_safe.py`: Added `SanitizeOptions::enabled` so `--no-sanitize` genuinely bypasses sanitization; replaced catch-all `[ALL_CAPS]` stripping with an explicit vocal allowlist so `[NCERT]`, `[UPI]`, and `[CBSE]` survive; decoded `&amp;` inside query URLs as `&` before converting prose `&amp;` to `" and "`; collapsed stray spaces before punctuation.
+- `src/normalizer.rs`: Preserved trailing sentence punctuation after query URLs and expanded dots in email local parts (`first.last@sarvam.ai`).
+- `src/sarvam.rs`: Added `chat_with_options` (caller-controlled temperature + JSON mode), capped `Retry-After` at 30s with jitter, retained response body context on decode errors, sorted `embeddinggemma-2` vectors by `index`, and masked/restored Bulbul prosody tags around translation.
+- `src/client.rs`: Rejected empty 0-byte HTTP 200 streams with `BulbulError::EmptyAudio`.
+- `src/eval.rs` & `src/bin/bulbul-safe.rs`: Folded Indic digits (`०-९`, etc.) to ASCII before WER/CER alignment and fixed `eval` exit-code handling with `--compare` / `--fail-on-regression`.
+- `web/src/`: Plain-English first-load intros and one-click `Try Raw OFF vs Guarded ON` CTA on `/` and `/docs/` (from Checkpoint 3 Stranger Test); opaque black High Contrast Display popover with route-auto-close; `Carry emotion` preset in `/sandbox/`; stale-state reset and post-DSP clipping badge on `/`.
+
 ## v0.4.0 — 2026-12-26
 
 Production hardening release focused on DSP fidelity, transport resilience, CI evaluation, and Rust/Python parity.
