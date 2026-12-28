@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowRight,
@@ -846,9 +847,36 @@ export default function ReaderPage() {
         <h1 className="font-serif-display m-0 text-[clamp(2rem,4vw,3rem)] font-normal leading-[1.08] tracking-[-0.025em] text-[var(--ink)]">
           Regional books, read aloud cleanly
         </h1>
-        <p className="mt-2.5 max-w-lg text-[0.96rem] text-[var(--muted)]">
-          Paste text or drop a PDF/photo. Toggle <code className="font-mono-code text-[0.86em] text-[var(--indigo)]">bulbul-safe</code> to compare raw vs guarded audio.
+        <p className="mt-2.5 max-w-xl text-[0.96rem] text-[var(--muted)]">
+          Paste a book page, PDF, or photo to hear it read aloud cleanly — without spoken HTML tags, broken symbols, or weird codes.
         </p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <Link
+            href="/demos/"
+            className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium no-underline"
+          >
+            <span>Try Raw OFF vs Guarded ON</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              const s = SAMPLES[4];
+              setText(s.text);
+              setSourceLang(s.lang);
+              setTargetLang(s.targetLang);
+              setStyle(s.style);
+              setActiveSample(s.label);
+              setSafeMode(true);
+              setPrismNote(null);
+              setRefineNote(null);
+              setError("");
+            }}
+            className="btn-secondary-pill rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            Load HTML &amp; Tags Test
+          </button>
+        </div>
       </motion.div>
 
       <motion.section

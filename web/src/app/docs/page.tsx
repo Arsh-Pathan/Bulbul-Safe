@@ -261,24 +261,33 @@ export default function DocsPage() {
           <div className="flex flex-col items-start">
             <IndianFlourish className="mb-2 h-6 w-32 text-[#2b3158]/60 [body.high-contrast_&]:text-[#facc15] [body.high-contrast_&]:opacity-100" />
             <h1 className="font-serif-display m-0 text-[clamp(2rem,4vw,2.85rem)] font-normal leading-[1.08] tracking-[-0.025em] text-[var(--ink)]">
-              Production guards for bulbul:v4-pro
+              Clean up messy text before Sarvam reads it aloud
             </h1>
             <p className="mt-3 max-w-2xl text-[0.98rem] text-[var(--muted)]">
-              Unofficial Rust SDK, broadcast DSP stitcher, CI evaluation harness, and stdlib Python companion verified against 10 live pre-GA probes. DrishtiBook layers 8 Sarvam AI products including <code className="font-mono-code text-xs text-[var(--indigo)]">sarvam-prism</code> auto-direction, Token Factory <code className="font-mono-code text-xs text-[var(--indigo)]">embeddinggemma-2</code> RAG, and <code className="font-mono-code text-xs text-[var(--indigo)]">dictate-v1</code>.
+              Raw AI voices read HTML tags, broken symbols, and awkward codes straight out loud. Bulbul Safe filters that out automatically so Indian-language audio sounds natural and reliable — no coding background needed to try it.
+            </p>
+            <p className="mt-2 max-w-2xl font-mono-code text-[11.5px] text-[var(--muted)]">
+              Under the hood: unofficial Rust SDK, broadcast DSP stitcher, CI eval harness &amp; stdlib Python companion · 8 live Sarvam AI products.
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
               <Link
-                href="/sandbox/"
+                href="/demos/"
                 className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-medium no-underline"
               >
-                <span>Open Sandbox</span>
+                <span>Try Raw OFF vs Guarded ON</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/sandbox/"
+                className="btn-secondary-pill rounded-full px-5 py-2 text-sm font-medium no-underline"
+              >
+                Open Sandbox
               </Link>
               <Link
                 href="/"
                 className="btn-secondary-pill rounded-full px-5 py-2 text-sm font-medium no-underline"
               >
-                DrishtiBook Demo
+                DrishtiBook Reader
               </Link>
             </div>
           </div>
