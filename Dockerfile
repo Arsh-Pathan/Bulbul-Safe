@@ -1,6 +1,6 @@
 FROM debian:bookworm-slim
 ARG DRISHTIBOOK_URL="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/drishtibook-linux-x86_64"
-ARG DRISHTIBOOK_SHA256="b5dfc19d589e67da1867c3bd40c18823f50616a9300c63770b9c10fb547921f8"
+ARG DRISHTIBOOK_SHA256="c97fac7049bcb74cc07ed713ea5df098c01d47135288fbd50698378981e1eaa2"
 ADD "${DRISHTIBOOK_URL}" /usr/local/bin/drishtibook
 RUN echo "${DRISHTIBOOK_SHA256}  /usr/local/bin/drishtibook" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/drishtibook \
