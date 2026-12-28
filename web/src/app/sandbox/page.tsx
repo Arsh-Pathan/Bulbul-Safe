@@ -36,6 +36,7 @@ const PRESETS = [
 export default function SandboxPage() {
   const [text, setText] = useState(PRESETS[0].text);
   const [activePreset, setActivePreset] = useState(PRESETS[0].label);
+  const [lang, setLang] = useState("en-IN");
   const [maxChars, setMaxChars] = useState(440);
   const [normalizeIndic, setNormalizeIndic] = useState(true);
   const [normalizeTextbook, setNormalizeTextbook] = useState(true);
@@ -51,6 +52,7 @@ export default function SandboxPage() {
         normalize_indic: boolean;
         normalize_textbook: boolean;
         carry_emotion: boolean;
+        language_code: string;
       },
       signal?: AbortSignal
     ) => {
@@ -87,6 +89,7 @@ export default function SandboxPage() {
           normalize_indic: normalizeIndic,
           normalize_textbook: normalizeTextbook,
           carry_emotion: carryEmotion,
+          language_code: lang,
         },
         controller.signal
       );
@@ -95,7 +98,7 @@ export default function SandboxPage() {
       clearTimeout(id);
       controller.abort();
     };
-  }, [text, maxChars, normalizeIndic, normalizeTextbook, carryEmotion, run]);
+  }, [text, maxChars, normalizeIndic, normalizeTextbook, carryEmotion, lang, run]);
 
   const san = data?.sanitized;
   const chunks = data?.chunks || [];
@@ -161,6 +164,25 @@ export default function SandboxPage() {
               <option value={2450}>2450 (v4-flash)</option>
               <option value={180}>180 (split)</option>
               <option value={120}>120 (tight)</option>
+            </select>
+            <select
+              aria-label="Normalization language"
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              className="input-surface rounded-full px-2.5 py-1 text-xs"
+            >
+              <option value="en-IN">en-IN</option>
+              <option value="hi-IN">hi-IN</option>
+              <option value="ta-IN">ta-IN</option>
+              <option value="te-IN">te-IN</option>
+              <option value="bn-IN">bn-IN</option>
+              <option value="mr-IN">mr-IN</option>
+              <option value="gu-IN">gu-IN</option>
+              <option value="kn-IN">kn-IN</option>
+              <option value="ml-IN">ml-IN</option>
+              <option value="pa-IN">pa-IN</option>
+              <option value="as-IN">as-IN</option>
+              <option value="od-IN">od-IN</option>
             </select>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={normalizeIndic} onChange={(e) => setNormalizeIndic(e.target.checked)} />

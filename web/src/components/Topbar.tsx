@@ -86,7 +86,7 @@ export function Topbar() {
 
         <nav
           aria-label="Primary"
-          className="order-3 sm:order-2 flex w-full sm:w-auto items-center justify-start sm:justify-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
+          className="order-3 sm:order-2 flex w-full sm:w-auto sm:shrink-0 items-center justify-start gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
         >
           {NAV_ITEMS.map((item) => {
             const active = isRouteActive(item.href);

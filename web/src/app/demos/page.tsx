@@ -245,6 +245,7 @@ export default function DemosPage() {
           normalize_indic: true,
           normalize_textbook: true,
           carry_emotion: true,
+          language_code: scenario.lang,
         }),
         signal: controller.signal,
       })
@@ -269,7 +270,7 @@ export default function DemosPage() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [draftInput, scenario.maxChars]);
+  }, [draftInput, scenario.maxChars, scenario.lang]);
 
   const copyCommand = async () => {
     try {
