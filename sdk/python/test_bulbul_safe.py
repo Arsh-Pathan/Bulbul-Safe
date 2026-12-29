@@ -54,6 +54,22 @@ class TestBulbulSafeParity(unittest.TestCase):
             self.assertEqual(m.wer, case["expected_wer"])
             self.assertEqual(m.cer, case["expected_cer"])
 
+        for case in data["refine_cases"]:
+            viols = [
+                v.rule_id
+                for v in bs.verify_refinement(
+                    case["original"],
+                    case["candidate"],
+                    mode=case["mode"],
+                    strict_numbers=True,
+                )
+            ]
+            self.assertEqual(viols, case["expected_violations"], case["id"])
+
+        for case in data["repetition_cases"]:
+            flags = bs.detect_repetition_loops(case["reference"], case["hypothesis"])
+            self.assertEqual(flags, case["expected_flags"], case["id"])
+
     def test_duration_anomaly_and_dsp_stitching(self):
         runaway = bs.check_duration_anomaly("Water boils at 100 C.", 13790.0)
         self.assertTrue(runaway.flagged)
@@ -307,8 +323,12 @@ class TestBulbulSafeParity(unittest.TestCase):
         self.assertEqual(len(initials), 1)
 
         # Repetition loop detection matches Rust eval.rs
-        loops = bs.detect_repetition_loops("hello world today", "hello world today hello world today hello world today")
-        self.assertIn("hello world today", loops)
+        loops = bs.detect_repetition_loops(
+            "train number 12951 rajdhani express is arriving on platform four",
+            "train number 12951 rajdhani express is arriving on is arriving on is arriving on platform four",
+        )
+        self.assertIn('3-gram loop (3x): "is arriving on"', loops)
+        self.assertIn("word inflation (16 hyp vs 10 ref)", loops)
 
         # target_lufs validated before making API calls
         async def _bad_lufs():
@@ -316,6 +336,50 @@ class TestBulbulSafeParity(unittest.TestCase):
                 await c.speak("hello", bs.SpeakOptions(target_lufs=float("nan")))
 
         asyncio.run(_bad_lufs())
+
+    def test_upgraded_indian_domain_parity(self):
+        upi = bs.sanitize_for_bulbul(
+            "<b>SBI Credit:</b> IFSC: SBIN0001234. POS port RS232 ok.",
+            language_code="en-IN",
+        )
+        self.assertIn("IFSC S B I N 0 0 0 1 2 3 4", upi.text)
+        self.assertIn("RS232", upi.text)
+
+        hi = bs.sanitize_for_bulbul(
+            "<b>UPI अलर्ट:</b> ₹18,500 और 5% कैशबैक। [YAWN]",
+            language_code="hi-IN",
+        )
+        self.assertIn("18,500 रुपये", hi.text)
+        self.assertIn("5 प्रतिशत", hi.text)
+        self.assertNotIn("[YAWN]", hi.text)
+
+        ta = bs.sanitize_for_bulbul(
+            "<b>மெட்ரோ:</b> வெப்பநிலை 35°C, விலை ₹1,200. [YAWN]",
+            language_code="ta-IN",
+        )
+        self.assertIn("35°C", ta.text)
+        self.assertIn("₹1,200", ta.text)
+        self.assertNotIn("<b>", ta.text)
+        self.assertNotIn("[YAWN]", ta.text)
+        self.assertNotIn("rupees", ta.text)
+        self.assertNotIn("Celsius", ta.text)
+
+        tbl = bs.sanitize_for_bulbul(
+            "| Status | Action |\n| --- | --- |\n| 429 | Retry |\nNever read `<shout>`.",
+            language_code="en-IN",
+        )
+        self.assertIn("429, Retry", tbl.text)
+        self.assertNotIn("<shout>", tbl.text)
+
+        c = bs.BulbulSafeClient("mock")
+        payload, guards = c.prepare_request(
+            "নমস্কাৰ!",
+            bs.SpeakOptions(language_code="as-IN", loudness=2.5, output_audio_codec="opus", speech_sample_rate=22050),
+        )
+        self.assertEqual(payload["language_code"], "bn-IN")
+        self.assertEqual(payload["loudness"], 1.5)
+        self.assertEqual(payload["speech_sample_rate"], 24000)
+        self.assertTrue(len(guards) >= 3)
 
 
 if __name__ == "__main__":

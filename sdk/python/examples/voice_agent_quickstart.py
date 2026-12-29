@@ -22,14 +22,18 @@ from bulbul_safe import (  # noqa: E402
     sanitize_for_bulbul,
 )
 
-LLM_REPLY = """### Quick Answer
-**Check** your retry logic! &lt;angry &gt;Never ignore 429s.&lt;/angry &gt;
+LLM_REPLY = """### FastAPI Retry Guard
+**Check** your async retry loop! &lt;angry &gt;Never ignore HTTP 429s.&lt;/angry &gt;
 ```python
-if x<b and y=1>:
-    retry_after()
+async def call_tts(client, text):
+    return await client.speak(text)
 ```
-- Cap in-flight calls at 4. [YAWN]
-- In `bulbul:v4-pro`, `if x<b and y=1> ok` is math, not HTML. [CHUCKLE]"""
+| Status | Action |
+| --- | --- |
+| 429 | Honor Retry-After |
+| 503 | Open circuit breaker |
+- Keep `if x<4 and y>0` intact and never speak `<shout>` from docs. [YAWN]
+- Spoken replies stay crisp so IVR callers hear the fix right away. [CHUCKLE]"""
 
 
 async def main() -> None:

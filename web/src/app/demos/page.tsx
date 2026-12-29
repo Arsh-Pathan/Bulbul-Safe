@@ -41,21 +41,21 @@ const SCENARIOS: DemoScenario[] = [
     id: "upi",
     kicker: "Finance · Ledger",
     title: "UPI & Finance Alerts",
-    summary: "Expands INR lakh/crore, dates, OTP digits & URLs while leaving RS232 untouched.",
+    summary: "Expands INR lakh/crore, SBI IFSC, dates & OTP digits while leaving RS232 untouched.",
     lang: "en-IN",
-    speaker: "shubh_en_audiobook",
+    speaker: "shubh_en_numbers",
     loudness: 1.0,
     maxChars: 440,
     command: "cargo run --example upi_finance_alerts",
     accent: "from-[#4f4bc0] via-[#3c50c6] to-[#283593]",
     input:
-      "<b>Alert:</b> Dr. Rao sent ₹1,25,000.50 on 14/08/2026 via https://upi.example.com/tx?id=99. OTP is 482910. RS232 port ok.",
+      "<b>SBI UPI Alert:</b> ₹1,25,000.50 paid to Meera Kirana on 14/08/2026 via SBIN0001234 (https://sbi.example/tx?id=48&ok=1). OTP 482910. RS232 ok.",
   },
   {
     id: "agent",
     kicker: "LLM · Streaming",
     title: "Voice Agent & Dev Mentor",
-    summary: "Strips Markdown, code fences & escaped tag injections while keeping math intact.",
+    summary: "Neutralizes Markdown, backticks & escaped/obfuscated tags while keeping C++ math intact.",
     lang: "en-IN",
     speaker: "dev_en_conversational",
     loudness: 1.0,
@@ -63,7 +63,7 @@ const SCENARIOS: DemoScenario[] = [
     command: "cargo run --example voice_agent_guard",
     accent: "from-[#d86022] via-[#b84612] to-[#7e2b09]",
     input:
-      "### Quick Answer\n**Check** retries! &lt;angry &gt;Never ignore 429s.&lt;/angry &gt;\n```rust\nfn retry(){}\n```\nIn bulbul:v4-pro, if x<b and y=1> ok is math. [YAWN] [CHUCKLE]",
+      "### Retry Fix\n**Check** `429`! &lt;an**gry**&gt;Never drop Retry-After.&lt;/angry&gt; &lsqb;LAUGH&rsqb;\n```rust\nlet wait = 2;\n```\nIf x<b && y=1>, keep vector<int> & a || b. [YAWN]",
   },
   {
     id: "care",
@@ -71,33 +71,33 @@ const SCENARIOS: DemoScenario[] = [
     title: "Health & Elder Care",
     summary: "Handles clinic abbreviations, dosages, HTML tags, follow-up dates & gentle tone.",
     lang: "en-IN",
-    speaker: "dev_en_conversational",
+    speaker: "ritu_en_medical",
     loudness: 1.0,
     maxChars: 440,
     command: "cargo run --example prescription_care_voice",
     accent: "from-[#3f822f] via-[#2c661f] to-[#1a4212]",
     input:
-      "<b>Morning Dose:</b> Dr. Mehta advised Metformin 500mg after breakfast. Fasting sugar 112 mg/dl, HbA1c 6.4%. Follow-up on 03/01/2027. [SIGH]",
+      "<b>Morning Dose:</b> Dr. Iyer advised Telmisartan 40 mg and Metformin 500 mg after breakfast. BP 124/80, HbA1c 6.4%. Follow-up on 03/01/2027. [SIGH]",
   },
   {
     id: "story",
     kicker: "Audio · DSP",
     title: "Story & Podcast Master",
-    summary: "Indic grapheme-safe danda chunking, emotion carry & -16 LUFS Hann crossfade.",
+    summary: "Varanasi dawn narration with danda chunking, <whisper> carry & -16 LUFS Hann crossfade.",
     lang: "hi-IN",
-    speaker: "shruti_hi_edtech",
+    speaker: "roopa_hi_narration",
     loudness: 1.0,
     maxChars: 140,
     command: "cargo run --example story_podcast_master",
     accent: "from-[#6b4298] via-[#4c3485] to-[#2e2063]",
     input:
-      "<whisper>जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें बज रही थीं। दादाजी ने पुराना रेडियो खोला।</whisper>\n<excited>अचानक बिजली चमकी!</excited> [CHUCKLE]",
+      "<whisper>सुबह की पहली किरण के साथ वाराणसी के दशाश्वमेध घाट पर कोहरा धीरे-धीरे छँटने लगा। दूर मंदिर से शंख की मधुर ध्वनि गूँज उठी।</whisper>\n<excited>नाविक ने चप्पू उठाया!</excited> [CHUCKLE]",
   },
   {
     id: "assamese",
     kicker: "Routing · Clipping",
     title: "Assamese & Loudness Guard",
-    summary: "Raw as-IN fails HTTP 400. Guarded mode routes via bn-IN and clamps loudness 2.5 to 1.5.",
+    summary: "Raw as-IN fails HTTP 400. Guarded mode routes Guwahati ferry text via bn-IN and clamps 2.5 to 1.5.",
     lang: "as-IN",
     speaker: "kangkana_as_conversational",
     loudness: 2.5,
@@ -105,13 +105,13 @@ const SCENARIOS: DemoScenario[] = [
     command: "cargo run --example multilingual_router",
     accent: "from-[#b4432a] via-[#8f2e19] to-[#631c0e]",
     input:
-      "সন্ধিয়া ব্ৰহ্মপুত্ৰৰ পাৰত যেতিয়া ৰঙা বেলিটো ডুবিবলৈ ধৰে, তেতিয়া দূৰৰ বিহুগীত বতাহত ভাঁহি আহে।",
+      "গুৱাহাটীৰ ব্ৰহ্মপুত্ৰ পাৰৰ ফেৰী ঘাটত পুৱাৰ কুৱঁলীৰ মাজেৰে প্ৰথমখন নাও ওলাই গ'ল। দূৰৰ পাহাৰত ৰ'দ পৰিছে।",
   },
   {
     id: "stem",
     kicker: "Education · OCR",
     title: "Textbook OCR & STEM",
-    summary: "Turns HTML exam notes, degree signs & formulas into natural spoken narration.",
+    summary: "Preserves [NCERT] citations while stripping HTML, degree entities & [YAWN] cues.",
     lang: "en-IN",
     speaker: "aparna_en_edtech",
     loudness: 1.0,
@@ -119,7 +119,7 @@ const SCENARIOS: DemoScenario[] = [
     command: "cargo run --example drishtibook",
     accent: "from-[#1d6f7a] via-[#175561] to-[#103942]",
     input:
-      "<b>Exam Tip:</b> Water boils at 100&deg;C. [YAWN] Kinetic energy is KE = 1/2 mv^2, so doubling speed gives ≥ 4× energy.",
+      "<b>[NCERT] Ch. 6:</b> Water boils at 100&deg;C. [YAWN] Kinetic energy is KE = 1/2 mv^2, so doubling speed gives ≥ 4× energy.",
   },
 ];
 
@@ -168,8 +168,10 @@ export default function DemosPage() {
   const rawUrlRef = useRef<string | null>(null);
   const safeUrlRef = useRef<string | null>(null);
   const prismAbortRef = useRef<AbortController | null>(null);
+  const refineAbortRef = useRef<AbortController | null>(null);
   const rawAbortRef = useRef<AbortController | null>(null);
   const safeAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scenario = SCENARIOS.find((s) => s.id === activeId) || SCENARIOS[0];
   const isEdited = draftInput !== scenario.input;
@@ -193,6 +195,8 @@ export default function DemosPage() {
   const abortAllRequests = () => {
     prismAbortRef.current?.abort();
     prismAbortRef.current = null;
+    refineAbortRef.current?.abort();
+    refineAbortRef.current = null;
     rawAbortRef.current?.abort();
     rawAbortRef.current = null;
     safeAbortRef.current?.abort();
@@ -202,6 +206,7 @@ export default function DemosPage() {
   useEffect(() => {
     return () => {
       abortAllRequests();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (rawUrlRef.current) URL.revokeObjectURL(rawUrlRef.current);
       if (safeUrlRef.current) URL.revokeObjectURL(safeUrlRef.current);
     };
@@ -211,6 +216,7 @@ export default function DemosPage() {
   useEffect(() => {
     abortAllRequests();
     setDraftInput(scenario.input);
+    setCopiedCmd(false);
     setPrismLoading(false);
     setPrism(null);
     setPrismError("");
@@ -276,7 +282,8 @@ export default function DemosPage() {
     try {
       await navigator.clipboard.writeText(scenario.command);
       setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1600);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedCmd(false), 1600);
     } catch {
       // clipboard unavailable
     }
@@ -402,6 +409,10 @@ export default function DemosPage() {
 
   const runRefine = async () => {
     if (!draftInput.trim()) return;
+    refineAbortRef.current?.abort();
+    const controller = new AbortController();
+    refineAbortRef.current = controller;
+
     setRefineLoading(true);
     setRefineError("");
     setRefineNote(null);
@@ -415,6 +426,7 @@ export default function DemosPage() {
           mode: "spoken",
           strict_numbers: true,
         }),
+        signal: controller.signal,
       });
       const json = await parseJsonSafe<{
         ok: boolean;
@@ -426,6 +438,7 @@ export default function DemosPage() {
         violations?: Array<{ rule_id: string; detail: string }>;
         refined_text?: string;
       }>(res);
+      if (controller.signal.aborted) return;
       if (!res.ok || !json.ok || !json.refined_text) {
         setRefineError(json.error || `HTTP ${res.status}`);
         return;
@@ -441,9 +454,14 @@ export default function DemosPage() {
         setDraftInput(json.refined_text);
       }
     } catch (err) {
-      setRefineError((err as Error).message);
+      if ((err as Error).name !== "AbortError") {
+        setRefineError((err as Error).message);
+      }
     } finally {
-      setRefineLoading(false);
+      if (refineAbortRef.current === controller) {
+        refineAbortRef.current = null;
+        setRefineLoading(false);
+      }
     }
   };
 
@@ -478,7 +496,7 @@ export default function DemosPage() {
         </h1>
         <p className="mt-2.5 max-w-2xl text-sm sm:text-[0.96rem] text-[var(--muted)]">
           Compare raw{" "}
-          <code className="font-mono-code text-xs text-[var(--indigo)]">
+          <code className="font-mono-code text-xs text-[var(--indigo)] whitespace-nowrap">
             bulbul:v4-pro
           </code>{" "}
           against guarded synthesis across 6 real Indian-language workloads —
@@ -542,7 +560,7 @@ export default function DemosPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-muted)]/60 px-5 py-3.5 sm:px-7">
           <div className="flex flex-wrap items-center gap-2">
-            <SparkleMark className="h-3 w-3 text-[var(--saffron)]" />
+            <SparkleMark className="h-3 w-3 text-[var(--saffron)]" aria-hidden="true" />
             <span className="text-sm font-semibold text-[var(--ink)]">
               {scenario.title}
             </span>
@@ -562,9 +580,9 @@ export default function DemosPage() {
               className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink)] hover:bg-[var(--surface-muted)] cursor-pointer"
             >
               {copiedCmd ? (
-                <Check className="h-3 w-3 text-[var(--sage)]" />
+                <Check className="h-3 w-3 text-[var(--sage)]" aria-hidden="true" />
               ) : (
-                <Copy className="h-3 w-3" />
+                <Copy className="h-3 w-3" aria-hidden="true" />
               )}
               <span>{copiedCmd ? "Copied" : "Copy"}</span>
             </button>
@@ -655,7 +673,10 @@ export default function DemosPage() {
                 <div className="mb-2 text-xs font-medium text-[var(--muted)]">
                   Chunks sent ({chunks.length} · max {scenario.maxChars} chars)
                 </div>
-                <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-0.5">
+                <div
+                  tabIndex={0}
+                  className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-0.5"
+                >
                   {chunks.map((ch) => (
                     <div
                       key={ch.index}
@@ -684,7 +705,7 @@ export default function DemosPage() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={rawLoading || safeLoading}
+                disabled={rawLoading || safeLoading || !draftInput.trim()}
                 onClick={runBoth}
                 className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
               >
@@ -695,7 +716,7 @@ export default function DemosPage() {
               </button>
               <button
                 type="button"
-                disabled={prismLoading}
+                disabled={prismLoading || !draftInput.trim()}
                 onClick={runPrism}
                 className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
               >
@@ -706,7 +727,7 @@ export default function DemosPage() {
               </button>
               <button
                 type="button"
-                disabled={refineLoading}
+                disabled={refineLoading || !draftInput.trim()}
                 onClick={runRefine}
                 className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
               >
@@ -717,7 +738,7 @@ export default function DemosPage() {
               </button>
               <button
                 type="button"
-                disabled={rawLoading}
+                disabled={rawLoading || !draftInput.trim()}
                 onClick={() => runNarrate(false)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[var(--err-line)] bg-[var(--err-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--err)] cursor-pointer disabled:opacity-55"
               >
@@ -726,7 +747,7 @@ export default function DemosPage() {
               </button>
               <button
                 type="button"
-                disabled={safeLoading}
+                disabled={safeLoading || !draftInput.trim()}
                 onClick={() => runNarrate(true)}
                 className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-55"
               >
@@ -781,7 +802,7 @@ export default function DemosPage() {
                 <span>
                   A/B duration: {rawDur}s raw vs {safeDur}s guarded
                 </span>
-                <span className="font-bold">{speedupRatio}x faster</span>
+                <span className="font-bold">{speedupRatio}x shorter</span>
               </div>
             )}
 

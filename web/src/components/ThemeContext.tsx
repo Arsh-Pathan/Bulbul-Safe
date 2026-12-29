@@ -35,6 +35,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [keyModalOpen, setKeyModalOpen] = useState(false);
   const [draftKey, setDraftKey] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const prefsHydratedRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -49,6 +50,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore storage errors
     }
+    prefsHydratedRef.current = true;
 
     fetch("/api/health")
       .then((r) => parseJsonSafe<{ ok?: boolean; has_env_key?: boolean; languages?: LanguageInfo[] }>(r))
@@ -67,6 +69,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     document.body.classList.toggle("paper-pages", paperMode);
     document.body.classList.toggle("high-contrast", highContrast);
     document.documentElement.style.setProperty("--scale", String(fontScale));
+    if (!prefsHydratedRef.current) return;
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({ paperMode, highContrast, fontScale }));
     } catch {
@@ -99,7 +102,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (document.querySelector("dialog[open]")) return;
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName;

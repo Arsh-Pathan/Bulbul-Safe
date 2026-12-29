@@ -42,7 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\nPre-flight guard demonstrations:");
     let cases = [
         (
-            "Assamese + clipping loudness",
+            "Assamese ferry advisory + clipping loudness",
+            "নমস্কাৰ! গুৱাহাটীৰ ব্ৰহ্মপুত্ৰ ঘাটত ফেৰী সেৱা পুৱা ৭ বজাৰ পৰা চলিব।",
             SpeakOptions {
                 language_code: "as-IN".into(),
                 loudness: 2.5,
@@ -50,7 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ),
         (
-            "OPUS at invalid 22050 Hz",
+            "Hindi IRCTC + OPUS 22050 Hz",
+            "यात्रीगण कृपया ध्यान दें, राजधानी एक्सप्रेस प्लेटफ़ॉर्म 4 पर आ रही है।",
             SpeakOptions {
                 language_code: "hi-IN".into(),
                 output_audio_codec: "opus".into(),
@@ -59,7 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ),
         (
-            "HTTP stream at 32000 Hz",
+            "Tamil Metro + HTTP stream 32000 Hz",
+            "சென்னை மெட்ரோ: வெப்பநிலை 34°C, டிக்கெட் விலை ₹40.",
             SpeakOptions {
                 language_code: "ta-IN".into(),
                 mode: ApiMode::Stream,
@@ -67,10 +70,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Default::default()
             },
         ),
+        (
+            "Malayalam cross-voice fallback",
+            "നമസ്കാരം! ഇന്നത്തെ കാലാവസ്ഥാ അറിയിപ്പ് ശ്രദ്ധിക്കുക.",
+            SpeakOptions {
+                language_code: "ml-IN".into(),
+                ..Default::default()
+            },
+        ),
     ];
 
-    for (label, opts) in cases {
-        let prepared = client.prepare_request("Namaste!", &opts);
+    for (label, sample, opts) in cases {
+        let cleaned = bulbul_safe::sanitize_for_bulbul(
+            sample,
+            &bulbul_safe::SanitizeOptions {
+                language_code: Some(opts.language_code.clone()),
+                ..Default::default()
+            },
+        );
+        let prepared = client.prepare_request(&cleaned.text, &opts);
         println!("  [{label}]");
         println!(
             "    -> lang={} speaker={} sr={}Hz loudness={:.1}",
@@ -79,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             prepared.payload.speech_sample_rate,
             prepared.payload.loudness
         );
+        println!("    text: {}", prepared.payload.text);
         for g in &prepared.guards {
             println!("    guard: {g}");
         }

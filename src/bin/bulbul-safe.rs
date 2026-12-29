@@ -741,6 +741,7 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
     }
 
     let mut regressed = false;
+    let mut regressions: Option<Vec<bulbul_safe::RegressionDiff>> = None;
     if let Some(base_path) = flags.get("compare") {
         let base_raw = fs::read_to_string(base_path).unwrap_or_else(|e| {
             eprintln!("Failed to read baseline {base_path}: {e}");
@@ -760,10 +761,20 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
                 }
             }
         }
+        regressions = Some(diffs);
     }
 
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        if let Some(diffs) = regressions {
+            let mut val = serde_json::to_value(&report).unwrap();
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("regressed".to_string(), json!(regressed));
+                obj.insert("regressions".to_string(), json!(diffs));
+            }
+            println!("{}", serde_json::to_string_pretty(&val).unwrap());
+        } else {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        }
     } else {
         println!(
             "\nSummary: {passed_cases}/{} passed | latency p50={:.0}ms p95={:.0}ms | RTF p50={:.2} p95={:.2}",
@@ -1199,15 +1210,24 @@ async fn run_audit(flags: &HashMap<String, String>) {
         )
         .await;
     let as_raw = raw_http.post(format!("{base_url}/text-to-speech")).header("api-subscription-key", &api_key).json(&json!({ "text": "নমস্কাৰ, আপুনি কেনে আছে?", "language_code": "as-IN", "model": "bulbul:v4-pro", "speaker": "kangkana_as_conversational", "output_audio_codec": "wav" })).send().await;
-    let (as_raw_status, as_raw_req_id) = match as_raw {
-        Ok(r) => (
-            r.status().as_u16(),
-            r.headers()
+    let (as_raw_status, as_raw_req_id, as_raw_error) = match as_raw {
+        Ok(r) => {
+            let status = r.status().as_u16();
+            let hdr_rid = r
+                .headers()
                 .get("x-request-id")
                 .and_then(|v| v.to_str().ok())
-                .map(str::to_string),
-        ),
-        Err(_) => (0, None),
+                .map(str::to_string);
+            let body = r.text().await.unwrap_or_default();
+            let rid = hdr_rid.or_else(|| {
+                serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v["request_id"].as_str().map(str::to_string))
+            });
+            let err = (status >= 400).then(|| body.chars().take(300).collect::<String>());
+            (status, rid, err)
+        }
+        Err(e) => (0, None, Some(e.to_string())),
     };
     let as_bn = raw_client
         .synthesize_chunk(
@@ -1246,26 +1266,102 @@ async fn run_audit(flags: &HashMap<String, String>) {
         ml.is_ok(),
         od.is_ok()
     );
-    checks.push(json!({ "probe": "regional_and_hidden_voices", "gujarati_ok": gu.is_ok(), "assamese_raw_status": as_raw_status, "assamese_raw_request_id": as_raw_req_id, "assamese_via_bn_ok": as_bn.is_ok(), "malayalam_fallback_ok": ml.is_ok(), "odia_fallback_ok": od.is_ok() }));
+    let extract_rid_err = |r: &Result<
+        (Vec<u8>, bulbul_safe::ChunkReport, Vec<String>),
+        bulbul_safe::BulbulError,
+    >|
+     -> (Option<String>, Option<String>) {
+        match r {
+            Ok((_, rep, _)) => (rep.request_id.clone(), None),
+            Err(e) => (None, Some(e.to_string())),
+        }
+    };
+    let (gu_rid, gu_err) = extract_rid_err(&gu);
+    let (as_bn_rid, as_bn_err) = extract_rid_err(&as_bn);
+    let (ml_rid, ml_err) = extract_rid_err(&ml);
+    let (od_rid, od_err) = extract_rid_err(&od);
+    checks.push(json!({
+        "probe": "regional_and_hidden_voices",
+        "gujarati_ok": gu.is_ok(),
+        "gujarati_request_id": gu_rid,
+        "gujarati_error": gu_err,
+        "assamese_raw_status": as_raw_status,
+        "assamese_raw_request_id": as_raw_req_id,
+        "assamese_raw_error": as_raw_error,
+        "assamese_via_bn_ok": as_bn.is_ok(),
+        "assamese_via_bn_request_id": as_bn_rid,
+        "assamese_via_bn_error": as_bn_err,
+        "malayalam_fallback_ok": ml.is_ok(),
+        "malayalam_request_id": ml_rid,
+        "malayalam_error": ml_err,
+        "odia_fallback_ok": od.is_ok(),
+        "odia_request_id": od_rid,
+        "odia_error": od_err,
+    }));
+
+    // Helper capturing status, request_id, and truncated error body on raw probes.
+    let probe_post = |url: String, payload: Value| {
+        let client = raw_http.clone();
+        let key = api_key.clone();
+        async move {
+            match client
+                .post(url)
+                .header("api-subscription-key", key)
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(r) => {
+                    let status = r.status().as_u16();
+                    let hdr_rid = r
+                        .headers()
+                        .get("x-request-id")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let body = r.text().await.unwrap_or_default();
+                    let rid = hdr_rid.or_else(|| {
+                        serde_json::from_str::<Value>(&body)
+                            .ok()
+                            .and_then(|v| v["request_id"].as_str().map(str::to_string))
+                    });
+                    let err = (status >= 400).then(|| body.chars().take(300).collect::<String>());
+                    (status, rid, err)
+                }
+                Err(e) => (0, None, Some(e.to_string())),
+            }
+        }
+    };
 
     // 7. OPUS 22050 Hz raw probe
-    let opus_status = raw_http.post(format!("{base_url}/text-to-speech")).header("api-subscription-key", &api_key).json(&json!({ "text": "Opus probe.", "language_code": "en-IN", "model": "bulbul:v4-pro", "speaker": "shubh_en_audiobook", "speech_sample_rate": 22050, "output_audio_codec": "opus" })).send().await.ok().map(|r| r.status().as_u16()).unwrap_or(0);
+    let (opus_status, opus_rid, opus_err) = probe_post(
+        format!("{base_url}/text-to-speech"),
+        json!({ "text": "Opus probe.", "language_code": "en-IN", "model": "bulbul:v4-pro", "speaker": "shubh_en_audiobook", "speech_sample_rate": 22050, "output_audio_codec": "opus" }),
+    )
+    .await;
     println!("  [7/10] OPUS 22050 Hz raw:    status={opus_status}");
-    checks.push(json!({ "probe": "opus_22050_error", "status": opus_status }));
+    checks.push(json!({ "probe": "opus_22050_error", "status": opus_status, "request_id": opus_rid, "error": opus_err }));
 
     // 8. Stream 32000 Hz raw probe
-    let s32_status = raw_http.post(format!("{base_url}/text-to-speech/stream")).header("api-subscription-key", &api_key).json(&json!({ "text": "Stream cap probe.", "language_code": "en-IN", "model": "bulbul:v4-pro", "speaker": "shubh_en_audiobook", "speech_sample_rate": 32000, "output_audio_codec": "mp3" })).send().await.ok().map(|r| r.status().as_u16()).unwrap_or(0);
+    let (s32_status, s32_rid, s32_err) = probe_post(
+        format!("{base_url}/text-to-speech/stream"),
+        json!({ "text": "Stream cap probe.", "language_code": "en-IN", "model": "bulbul:v4-pro", "speaker": "shubh_en_audiobook", "speech_sample_rate": 32000, "output_audio_codec": "mp3" }),
+    )
+    .await;
     println!("  [8/10] Stream 32000 Hz raw:  status={s32_status}");
-    checks.push(json!({ "probe": "stream_32000_cap", "status": s32_status }));
+    checks.push(json!({ "probe": "stream_32000_cap", "status": s32_status, "request_id": s32_rid, "error": s32_err }));
 
     // 9. Devanagari 500 vs 501 Unicode char limit
     let repeated = "प्रकाश सीधी रेखा में चलता है और काँच में मुड़ता है। ".repeat(16);
     let mut lim_results = Vec::new();
     for len in [500usize, 501usize] {
         let txt: String = repeated.chars().take(len).collect();
-        let st = raw_http.post(format!("{base_url}/text-to-speech")).header("api-subscription-key", &api_key).json(&json!({ "text": txt, "language_code": "hi-IN", "model": "bulbul:v4-pro", "speaker": "shruti_hi_edtech", "output_audio_codec": "wav" })).send().await.ok().map(|r| r.status().as_u16()).unwrap_or(0);
+        let (st, rid, err) = probe_post(
+            format!("{base_url}/text-to-speech"),
+            json!({ "text": txt, "language_code": "hi-IN", "model": "bulbul:v4-pro", "speaker": "shruti_hi_edtech", "output_audio_codec": "wav" }),
+        )
+        .await;
         println!("  [9/10] Devanagari {len} chars: status={st}");
-        lim_results.push(json!({ "unicode_chars": len, "utf8_bytes": txt.len(), "status": st }));
+        lim_results.push(json!({ "unicode_chars": len, "utf8_bytes": txt.len(), "status": st, "request_id": rid, "error": err }));
     }
     checks.push(json!({ "probe": "unicode_500_vs_501_limit", "results": lim_results }));
 
@@ -1299,6 +1395,8 @@ async fn run_audit(flags: &HashMap<String, String>) {
         .as_ref()
         .ok()
         .and_then(|(wav, _, _)| inspect_wav_clipping(wav).ok());
+    let (n_rid, n_err) = extract_rid_err(&n_res);
+    let (w_rid, w_err) = extract_rid_err(&w_res);
     println!(
         "  [10/10] Whisper spectral HF: neutral={} whisper={}",
         n_metrics
@@ -1310,9 +1408,15 @@ async fn run_audit(flags: &HashMap<String, String>) {
             .map(|m| format!("{:.3}", m.spectral_hf_ratio))
             .unwrap_or_else(|| "err".into()),
     );
-    checks.push(
-        json!({ "probe": "whisper_spectral_hf", "neutral": n_metrics, "whisper": w_metrics }),
-    );
+    checks.push(json!({
+        "probe": "whisper_spectral_hf",
+        "neutral": n_metrics,
+        "neutral_request_id": n_rid,
+        "neutral_error": n_err,
+        "whisper": w_metrics,
+        "whisper_request_id": w_rid,
+        "whisper_error": w_err,
+    }));
 
     let summary = json!({ "timestamp_unix": ts, "base_url": base_url, "model": "bulbul:v4-pro", "probe_count": checks.len(), "checks": checks });
     if let Some(path) = out_file {
@@ -1639,6 +1743,13 @@ async fn main() {
                 .get("model")
                 .cloned()
                 .unwrap_or_else(|| "bulbul:v4-pro".to_string());
+            let spec = bulbul_safe::ModelSpec::for_model(&model_name);
+            let effective_max = if flags.contains_key("max-chars") {
+                max_chars.min(spec.api_char_limit.saturating_sub(15))
+            } else {
+                spec.recommended_chunk_chars
+                    .min(spec.api_char_limit.saturating_sub(15))
+            };
 
             if dry_run {
                 let san = if bools.contains("no-sanitize") {
@@ -1646,8 +1757,6 @@ async fn main() {
                 } else {
                     sanitize_for_bulbul(&text, &sanitize_opts).text
                 };
-                let spec = bulbul_safe::ModelSpec::for_model(&model_name);
-                let effective_max = max_chars.min(spec.api_char_limit.saturating_sub(15));
                 let chunks = chunk_text(
                     &san,
                     &ChunkOptions {
@@ -1749,7 +1858,7 @@ async fn main() {
                 dict_id: flags.get("dict-id").cloned(),
                 pause_sec,
                 pause_override_sec: explicit_pause_override,
-                max_chars,
+                max_chars: effective_max,
                 sanitize: sanitize_opts,
                 use_crossfade: !bools.contains("no-crossfade"),
                 target_lufs,

@@ -47,19 +47,63 @@ const MAX_SESSION_CLIENTS: usize = 64;
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_KEY_RATE_LIMIT_PER_MIN: usize = 30;
 const DEFAULT_KEY_GLOBAL_RATE_LIMIT_PER_MIN: usize = 120;
+const SANDBOX_RATE_LIMIT_PER_MIN: usize = 120;
 const BYOK_NEW_SESSION_RATE_LIMIT_PER_MIN: usize = 12;
+const BYOK_NEW_SESSION_GLOBAL_RATE_LIMIT_PER_MIN: usize = 30;
 const MAX_RATE_BUCKETS: usize = 2048;
+
+#[derive(Clone, Copy)]
+enum TrustProxyMode {
+    Auto,
+    Always,
+    Never,
+}
+
+fn is_private_or_loopback(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn normalize_audio_mime(
+    raw: Option<&str>,
+) -> Result<(&'static str, &'static str), (StatusCode, Json<Value>)> {
+    let clean = raw
+        .unwrap_or("audio/webm")
+        .split(';')
+        .next()
+        .unwrap_or("audio/webm")
+        .trim()
+        .to_ascii_lowercase();
+    match clean.as_str() {
+        "audio/webm" | "video/webm" => Ok(("audio/webm", "webm")),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => Ok(("audio/wav", "wav")),
+        "audio/mpeg" | "audio/mp3" => Ok(("audio/mpeg", "mp3")),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac" => Ok(("audio/mp4", "mp4")),
+        "audio/ogg" | "audio/opus" => Ok(("audio/ogg", "ogg")),
+        "audio/flac" => Ok(("audio/flac", "flac")),
+        _ => Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "Unsupported audio MIME type.",
+        )),
+    }
+}
 
 struct RateLimiter {
     buckets: HashMap<String, VecDeque<Instant>>,
-    global: VecDeque<Instant>,
+    globals: HashMap<&'static str, VecDeque<Instant>>,
 }
 
 impl RateLimiter {
     fn new() -> Self {
         Self {
             buckets: HashMap::new(),
-            global: VecDeque::new(),
+            globals: HashMap::new(),
         }
     }
 
@@ -79,13 +123,19 @@ impl RateLimiter {
         true
     }
 
-    fn allow(&mut self, key: &str, max_per_min: usize, global_cap: Option<usize>) -> bool {
+    fn allow(
+        &mut self,
+        key: &str,
+        max_per_min: usize,
+        global_scope: Option<(&'static str, usize)>,
+    ) -> bool {
         let now = Instant::now();
         let cutoff = Duration::from_secs(60);
-        if let Some(cap) = global_cap
-            && !Self::allow_bucket(&mut self.global, now, cap)
-        {
-            return false;
+        if let Some((scope, cap)) = global_scope {
+            let gq = self.globals.entry(scope).or_default();
+            if !Self::allow_bucket(gq, now, cap) {
+                return false;
+            }
         }
         if self.buckets.len() > 256 {
             self.buckets.retain(|_, q| {
@@ -184,20 +234,25 @@ struct AppState {
     session_clients: Arc<RwLock<SessionCache>>,
     static_dir: PathBuf,
     audit_evidence_path: Option<PathBuf>,
-    trust_proxy_headers: bool,
+    trust_proxy_mode: TrustProxyMode,
 }
 
 impl AppState {
     fn client_ip(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
-        if self.trust_proxy_headers
+        let trust_xff = match self.trust_proxy_mode {
+            TrustProxyMode::Always => true,
+            TrustProxyMode::Never => false,
+            TrustProxyMode::Auto => peer.is_some_and(|a| is_private_or_loopback(a.ip())),
+        };
+        if trust_xff
             && let Some(xff) = headers
                 .get("x-forwarded-for")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.rsplit(',').next())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
         {
-            return xff.chars().take(64).collect();
+            return xff.to_string();
         }
         peer.map(|a| a.ip().to_string())
             .unwrap_or_else(|| "local".to_string())
@@ -216,7 +271,7 @@ impl AppState {
         if !rl.allow(
             &ip,
             DEFAULT_KEY_RATE_LIMIT_PER_MIN,
-            Some(DEFAULT_KEY_GLOBAL_RATE_LIMIT_PER_MIN),
+            Some(("default_key", DEFAULT_KEY_GLOBAL_RATE_LIMIT_PER_MIN)),
         ) {
             return Err(err_json(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -270,7 +325,14 @@ impl AppState {
             {
                 let rl_key = format!("b:{}", self.client_ip(headers, peer));
                 let mut rl = self.rate_limiter.lock().await;
-                if !rl.allow(&rl_key, BYOK_NEW_SESSION_RATE_LIMIT_PER_MIN, None) {
+                if !rl.allow(
+                    &rl_key,
+                    BYOK_NEW_SESSION_RATE_LIMIT_PER_MIN,
+                    Some((
+                        "byok_new_session",
+                        BYOK_NEW_SESSION_GLOBAL_RATE_LIMIT_PER_MIN,
+                    )),
+                ) {
                     return Err(err_json(
                         StatusCode::TOO_MANY_REQUESTS,
                         "Too many new API key sessions created from this IP. Wait a minute and retry.",
@@ -332,12 +394,12 @@ async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; media-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; media-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self' https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
         ),
     );
     if is_api {
@@ -351,7 +413,8 @@ fn map_bulbul_status(err: &BulbulError) -> StatusCode {
         BulbulError::MissingApiKey => StatusCode::UNAUTHORIZED,
         BulbulError::EmptyText
         | BulbulError::UnsupportedCodec(_)
-        | BulbulError::InvalidParameter(_) => StatusCode::BAD_REQUEST,
+        | BulbulError::InvalidParameter(_)
+        | BulbulError::ChunkLimitExceeded { .. } => StatusCode::BAD_REQUEST,
         BulbulError::CircuitOpen { .. } => StatusCode::SERVICE_UNAVAILABLE,
         BulbulError::Api { status, .. } => {
             StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY)
@@ -602,7 +665,22 @@ async fn voices(Query(q): Query<VoiceQuery>) -> Json<Value> {
 }
 
 /// Live sanitizer, Indic normalizer, and Unicode chunker inspector (no API key required).
-async fn sandbox(Json(req): Json<SandboxReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+async fn sandbox(
+    State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<SandboxReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ip = format!("s:{}", st.client_ip(&headers, Some(peer)));
+    {
+        let mut rl = st.rate_limiter.lock().await;
+        if !rl.allow(&ip, SANDBOX_RATE_LIMIT_PER_MIN, None) {
+            return Err(err_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Sandbox rate limit reached (120 req/min per IP). Please pause briefly and retry.",
+            ));
+        }
+    }
     if req.text.chars().count() > MAX_CHAPTER_CHARS {
         return Err(err_json(
             StatusCode::BAD_REQUEST,
@@ -951,7 +1029,11 @@ async fn narrate(
                     format!("Raw bulbul:v4-pro returned invalid audio base64: {e}"),
                 )
             })?;
-        let clipping = inspect_wav_clipping(&wav_bytes).ok();
+        let audio_bytes_len = wav_bytes.len();
+        let clipping = tokio::task::spawn_blocking(move || inspect_wav_clipping(&wav_bytes).ok())
+            .await
+            .ok()
+            .flatten();
         let req_id = payload["request_id"]
             .as_str()
             .map(str::to_string)
@@ -965,7 +1047,7 @@ async fn narrate(
             "bulbul_safe": false,
             "mime_type": "audio/wav",
             "audio_base64": audio_b64,
-            "audio_bytes": wav_bytes.len(),
+            "audio_bytes": audio_bytes_len,
             "sanitized_text": working_text,
             "translated_text": translated_text,
             "translation_style": req.translation_style,
@@ -1016,6 +1098,22 @@ async fn narrate(
             pre_repairs.push(format!("llm_refine_fallback ({reason})"));
         }
         working_text = refined.text;
+        let post_refine_chunks = chunk_text(
+            &working_text,
+            &ChunkOptions {
+                max_chars: 440,
+                carry_emotion: true,
+            },
+        );
+        if post_refine_chunks.len() > MAX_NARRATE_CHUNKS {
+            return Err(err_json(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Refined text produces too many chunks ({} > max {MAX_NARRATE_CHUNKS}). Shorten the chapter and retry.",
+                    post_refine_chunks.len()
+                ),
+            ));
+        }
     }
     if should_translate {
         // Strip non-Bulbul markup before translation while preserving valid Bulbul emotion tags
@@ -1051,6 +1149,7 @@ async fn narrate(
         pace: req.pace,
         loudness: req.loudness,
         output_audio_codec: "wav".to_string(),
+        max_chunks: Some(MAX_NARRATE_CHUNKS),
         use_crossfade: true,
         sanitize: SanitizeOptions {
             enabled: true,
@@ -1239,15 +1338,7 @@ async fn doubt(
                 "Audio must be between 1 byte and 10 MiB.",
             ));
         }
-        let raw_mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
-        let mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim();
-        let ext = if mime.contains("mp4") || mime.contains("m4a") {
-            "mp4"
-        } else if mime.contains("wav") {
-            "wav"
-        } else {
-            "webm"
-        };
+        let (mime, ext) = normalize_audio_mime(req.audio_mime.as_deref())?;
         companion
             .transcribe(audio_bytes, &format!("doubt.{ext}"), mime, Some(safe_lang))
             .await
@@ -1475,15 +1566,7 @@ async fn dictate_audio(
         ));
     }
     let safe_lang = validate_lang_code(&req.language_code);
-    let raw_mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
-    let mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim();
-    let ext = if mime.contains("mp4") || mime.contains("m4a") {
-        "mp4"
-    } else if mime.contains("wav") {
-        "wav"
-    } else {
-        "webm"
-    };
+    let (mime, ext) = normalize_audio_mime(req.audio_mime.as_deref())?;
     let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let res = companion
         .dictate(
@@ -1560,9 +1643,15 @@ async fn main() {
         .build()
         .expect("failed to build HTTP client");
 
-    let trust_proxy_headers = std::env::var("TRUST_PROXY_HEADERS")
-        .map(|v| v.trim() != "0")
-        .unwrap_or(true);
+    let trust_proxy_mode = match std::env::var("TRUST_PROXY_HEADERS")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("1") | Some("true") | Some("yes") => TrustProxyMode::Always,
+        Some("0") | Some("false") | Some("no") => TrustProxyMode::Never,
+        _ => TrustProxyMode::Auto,
+    };
     let state = AppState {
         default_api_key: default_api_key.clone(),
         default_client,
@@ -1573,8 +1662,23 @@ async fn main() {
         session_clients: Arc::new(RwLock::new(SessionCache::new())),
         static_dir: static_dir.clone(),
         audit_evidence_path,
-        trust_proxy_headers,
+        trust_proxy_mode,
     };
+
+    let text_routes = Router::new()
+        .route("/api/sandbox", post(sandbox))
+        .route("/api/preview-voice", post(preview_voice))
+        .route("/api/narrate", post(narrate))
+        .route("/api/study-aid", post(study_aid))
+        .route("/api/prism-analyze", post(prism_analyze))
+        .route("/api/refine", post(refine_text))
+        .layer(DefaultBodyLimit::max(64 * 1024));
+
+    let upload_routes = Router::new()
+        .route("/api/parse-document", post(parse_document))
+        .route("/api/doubt", post(doubt))
+        .route("/api/dictate", post(dictate_audio))
+        .layer(DefaultBodyLimit::max(15 * 1024 * 1024));
 
     let app = Router::new()
         .route("/docs", get(docs_page))
@@ -1587,17 +1691,9 @@ async fn main() {
         .route("/demo/", get(demo_page))
         .route("/api/health", get(health))
         .route("/api/voices", get(voices))
-        .route("/api/sandbox", post(sandbox))
         .route("/api/audit-evidence", get(audit_evidence))
-        .route("/api/parse-document", post(parse_document))
-        .route("/api/preview-voice", post(preview_voice))
-        .route("/api/narrate", post(narrate))
-        .route("/api/study-aid", post(study_aid))
-        .route("/api/doubt", post(doubt))
-        .route("/api/prism-analyze", post(prism_analyze))
-        .route("/api/dictate", post(dictate_audio))
-        .route("/api/refine", post(refine_text))
-        .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
+        .merge(text_routes)
+        .merge(upload_routes)
         .layer(middleware::from_fn(security_headers_middleware))
         .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);

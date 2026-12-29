@@ -12,38 +12,48 @@
 
 use bulbul_safe::{BulbulSafeClient, SanitizeOptions, SpeakOptions, sanitize_for_bulbul};
 
-const ALERTS: &[(&str, &str)] = &[
+const ALERTS: &[(&str, &str, &str)] = &[
     (
-        "UPI Credit",
-        "<b>Alert:</b> Dr. Rao sent ₹1,25,000.50 on 14/08/2026 via https://upi.example.com/tx?id=99.",
+        "UPI RTGS Credit",
+        "en-IN",
+        "<b>SBI Credit:</b> Dr. Kulkarni received ₹1,25,000.50 on 14/08/2026 (IFSC: SBIN0001234) via https://upi.sbi.co.in/tx?id=99.",
     ),
     (
-        "OTP Verification",
-        "Your OTP is 482910. Do NOT share it. [SIGH] Support: help@bank.in",
+        "RBI Scam-Shield OTP",
+        "en-IN",
+        "Your UPI OTP is 482910. RBI never asks for OTP over calls. [SIGH] Report fraud at report@cybercrime.gov.in",
     ),
     (
-        "Discount & Limit",
-        "Save 12.5% on Rs. 19,000! Invalid date 31/02/2026 and device port RS232 stay untouched.",
+        "POS & Cashback Guard",
+        "en-IN",
+        "Save 12.5% on Rs. 19,000! POS terminal RS232 online; malformed date 31/02/2026 stays raw.",
     ),
     (
-        "Ledger Summary",
-        "Monthly expense: ₹36,308 total (₹1,200.00 refunded). Balance: ₹2.5 Cr.",
+        "Hindi UPI Alert",
+        "hi-IN",
+        "<b>बैंक अलर्ट:</b> आपके खाते में ₹45,500 जमा हुए और 12% कैशबैक मिला। [YAWN] सहायता: https://npci.org.in/help",
+    ),
+    (
+        "Treasury Ledger",
+        "en-IN",
+        "FY26 disbursement: ₹36,308 settled (₹1,200.00 refunded). Reserve balance: ₹2.5 Cr.",
     ),
 ];
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live = std::env::args().any(|a| a == "--live");
-    let opts = SanitizeOptions::default();
 
     println!("bulbul-safe · UPI & Finance Voice Alerts Example\n");
-    let mut first_clean = String::new();
-    for (idx, (label, raw)) in ALERTS.iter().enumerate() {
-        let cleaned = sanitize_for_bulbul(raw, &opts);
-        if idx == 0 {
-            first_clean = cleaned.text.clone();
-        }
-        println!("[{}] {}", idx + 1, label);
+    for (idx, (label, lang, raw)) in ALERTS.iter().enumerate() {
+        let cleaned = sanitize_for_bulbul(
+            raw,
+            &SanitizeOptions {
+                language_code: Some((*lang).into()),
+                ..Default::default()
+            },
+        );
+        println!("[{}] {} ({lang})", idx + 1, label);
         println!("  RAW:   {raw}");
         println!("  SAFE:  {}", cleaned.text);
         if !cleaned.repairs.is_empty() {
@@ -56,9 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client = BulbulSafeClient::from_env()?;
         let res = client
             .speak(
-                &first_clean,
+                ALERTS[0].2,
                 &SpeakOptions {
                     language_code: "en-IN".into(),
+                    speaker: Some("shubh_en_numbers".into()),
                     loudness: 1.0,
                     target_lufs: Some(-16.0),
                     use_crossfade: true,

@@ -8,28 +8,39 @@ import { parseJsonSafe, SandboxResponse } from "@/lib/api";
 const PRESETS = [
   {
     label: "HTML + STEM",
+    lang: "en-IN",
     maxChars: 440,
-    text: "<b>Exam Tip:</b> Water boils at 100&deg;C [YAWN] (whispering) and x^2 ≥ 4 when &lt;angry&gt; is escaped.",
+    text: "<b>Exam Tip:</b> At 100&deg;C, water boils and KE = 1/2 mv^2 ≥ 4× [YAWN] (whispering) while &lt;angry&gt; is escaped.",
   },
   {
-    label: "Indic Currency",
+    label: "UPI & IFSC",
+    lang: "en-IN",
     maxChars: 440,
-    text: "In recent years 2020, Dr. Rao paid ₹1,25,000 on 14/08/2026! OTP 482910 at 45 km/hr, 12.5% off.",
+    text: "Alert: Dr. Rao paid ₹1,25,000 on 14/08/2026 via SBIN0001234. OTP 482910 at 45 km/hr, 12.5% cashback. RS232 ok.",
   },
   {
     label: "Code & Math",
+    lang: "en-IN",
     maxChars: 440,
-    text: "In C++, write if a<b and b>c using vector<int>, with fallback a || b [sic]. <!-- hidden -->",
+    text: "In C++, write `if (a<b && b>c)` using vector<int> with a || b [sic] and keep [NCERT] note. <!-- hidden -->",
   },
   {
-    label: "Devanagari Split",
+    label: "Hindi TN & Split",
+    lang: "hi-IN",
     maxChars: 180,
-    text: "जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें किसी तबले की ताल की तरह बज रही थीं। डिब्बे की मद्धम पीली रोशनी में दादाजी ने अपना पुराना पीतल का रेडियो खोला और धीरे से वॉल्यूम घुमाया। बाहर काली पहाड़ियों के बीच जब बिजली चमकी, तो गीली मिट्टी की सोंधी खुशबू पूरे डिब्बे में फैल गई। उसी पल उन्होंने कहा, असली कहानियाँ किताबों के पन्नों से नहीं, सफ़र की खामोशी से जन्म लेती हैं।",
+    text: "डॉ. वर्मा ने 14/08/2026 को ₹2,40,000 का भुगतान किया और 12.5% छूट मिली। कोंकण रेलवे की खिड़की पर बारिश की बूँदें बज रही थीं। डिब्बे की मद्धम रोशनी में दादाजी ने पुराना पीतल का रेडियो खोला और बाहर पहाड़ियों में बिजली चमकी।",
   },
   {
-    label: "Emotion Split",
+    label: "Tamil Passthrough",
+    lang: "ta-IN",
+    maxChars: 180,
+    text: "அறிவிப்பு: சென்னையில் ₹1,250 மின்கட்டணம் செலுத்தப்பட்டது. OTP 482910. தமிழ் உரை ஆங்கிலச் சொற்கள் இன்றி பாதுகாப்பாக வாசிக்கப்படும்.",
+  },
+  {
+    label: "Emotion Carry",
+    lang: "en-IN",
     maxChars: 120,
-    text: "<whisper>Quietly walk past the old station gate before midnight. Listen closely for the distant Konkan express whistle in the fog.</whisper> Then open the lantern door.",
+    text: "<whisper>Walk quietly past the old station gate before midnight. Listen closely for the distant Konkan express whistle in the fog.</whisper> Then open the lantern door.",
   },
 ];
 
@@ -68,6 +79,7 @@ export default function SandboxPage() {
         const json = await parseJsonSafe<SandboxResponse>(res);
         if (signal?.aborted) return;
         if (!res.ok || !json.ok) {
+          setData(null);
           setError(json.error || `HTTP ${res.status}`);
           return;
         }
@@ -75,6 +87,7 @@ export default function SandboxPage() {
         setData(json);
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
+        setData(null);
         setError((err as Error).message);
       } finally {
         if (!signal?.aborted) setPending(false);
@@ -143,6 +156,7 @@ export default function SandboxPage() {
                   onClick={() => {
                     setActivePreset(p.label);
                     setText(p.text);
+                    setLang(p.lang);
                     setMaxChars(p.maxChars);
                   }}
                   className={`rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
@@ -256,9 +270,12 @@ export default function SandboxPage() {
               </span>
             </div>
 
-            <div className="min-h-[112px] rounded-2xl border border-[var(--border)] bg-[var(--surface-prose)] p-4 font-mono-code text-xs leading-relaxed text-[var(--ink)] whitespace-pre-wrap break-words">
+            <div
+              aria-busy={pending}
+              className="min-h-[112px] rounded-2xl border border-[var(--border)] bg-[var(--surface-prose)] p-4 font-mono-code text-xs leading-relaxed text-[var(--ink)] whitespace-pre-wrap break-words"
+            >
               {error ? (
-                <span className="text-[var(--err)]">{error}</span>
+                <span role="alert" className="text-[var(--err)]">{error}</span>
               ) : (
                 san?.text || "(empty after sanitization)"
               )}
@@ -271,7 +288,10 @@ export default function SandboxPage() {
               </span>
             </div>
 
-            <div className="flex max-h-64 flex-col gap-2 overflow-y-auto pr-0.5">
+            <div
+              tabIndex={0}
+              className="flex max-h-64 flex-col gap-2 overflow-y-auto pr-0.5"
+            >
               {chunks.map((ch) => {
                 const pct = Math.min(100, Math.round((ch.chars / maxChars) * 100));
                 return (

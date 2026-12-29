@@ -3,7 +3,7 @@
 [![CI](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![Python 3.9+ stdlib](https://img.shields.io/badge/python-3.9%2B%20stdlib-blue)
-![Tests](https://img.shields.io/badge/offline%20tests-77%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/offline%20tests-81%20passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
 Unofficial reliability SDK (`v0.4.1`), pure-Rust broadcast DSP stitcher, strict CLI, CI evaluation harness, and stdlib-only Python companion for Sarvam AI `bulbul:v4-pro` (and `bulbul:v4-flash`) text-to-speech.
@@ -77,7 +77,7 @@ cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
 cargo test --doc
 python -m unittest discover -s sdk/python -v
-# 77 tests green (50 Rust unit, 10 Rust integration, 5 CLI integration, 3 doc-tests, 9 Python parity; core-only subset verified separately)
+# 81 tests green (50 Rust unit, 11 Rust integration, 7 CLI integration, 3 doc-tests, 10 Python parity; core-only subset verified separately)
 ```
 
 ### Run Live (With `SARVAM_API_KEY`)
@@ -139,7 +139,7 @@ bulbul-safe = { git = "https://github.com/Arsh-Pathan/Bulbul-Safe", default-feat
 
 ### Python Companion SDK (Stdlib Only)
 
-[`sdk/python/bulbul_safe.py`](./sdk/python/bulbul_safe.py) implements the 224-voice catalog, sanitizer, Indic normalizer, chunker, AIMD limiter, circuit breaker, `/text-to-speech/stream` mode, ungated K-weighted LUFS estimate + Hann crossfade stitching, and `compute_wer_cer`, verified against the shared [`fixtures/parity.json`](./fixtures/parity.json). Full BS.1770-4 gated loudness, 4x oversampled true-peak (`dBTP`), `-52 dBFS` edge-silence trimming, zero-crossing alignment, and TPDF dithering run in the Rust crate. See [`docs/python-sdk.md`](./docs/python-sdk.md).
+[`sdk/python/bulbul_safe.py`](./sdk/python/bulbul_safe.py) implements the 224-voice catalog, sanitizer, Indic normalizer, chunker, AIMD limiter, circuit breaker, incremental `/text-to-speech/stream` (`on_chunk` callback), `verify_refinement`, `detect_repetition_loops`, ungated K-weighted LUFS estimate + Hann crossfade stitching, and `compute_wer_cer`, verified against the shared [`fixtures/parity.json`](./fixtures/parity.json). Full BS.1770-4 gated loudness, 4x oversampled true-peak (`dBTP`), `-52 dBFS` edge-silence trimming, zero-crossing alignment, and TPDF dithering run in the Rust crate. See [`docs/python-sdk.md`](./docs/python-sdk.md).
 
 ### CLI & CI Harness
 
@@ -237,11 +237,11 @@ bulbul-safe/
 │   ├── sarvam.rs           # Companion APIs (feature = "companion")
 │   └── bin/bulbul-safe.rs  # CLI (voices, sanitize, refine, parse, speak, batch, eval, bench, audit, sync-voices)
 ├── sdk/python/             # Stdlib-only Python SDK, examples, pyproject.toml & parity tests
-├── fixtures/parity.json    # Shared Rust/Python sanitizer, chunker & WER/CER fixture
+├── fixtures/parity.json    # Shared Rust/Python sanitizer, chunker, refiner, loop & WER/CER fixture
 ├── tests/
 │   ├── golden_suite.json   # 18 evaluation cases across 12 Indian languages
-│   ├── integration.rs      # 10 deterministic mock-HTTP & parity integration tests
-│   └── cli.rs              # 5 end-to-end CLI integration tests
+│   ├── integration.rs      # 11 deterministic mock-HTTP & parity integration tests
+│   └── cli.rs              # 7 end-to-end CLI integration tests
 ├── docs/                   # Engineering reference docs
 ├── examples/               # 8 Rust examples incl. drishtibook/ (Axum + static Next.js)
 ├── web/                    # Next.js 15 frontend exported to examples/drishtibook/static/

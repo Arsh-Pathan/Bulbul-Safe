@@ -117,3 +117,53 @@ fn strict_args_reject_unknown_flag_and_invalid_refine_mode() {
         .expect("run bad mode");
     assert_eq!(bad_mode.status.code(), Some(2));
 }
+
+#[test]
+fn sanitize_upi_ifsc_and_rs232_preserves_hardware_code() {
+    let out = cli()
+        .args([
+            "sanitize",
+            "--text",
+            "<b>SBI Credit:</b> Dr. Kulkarni received ₹1,25,000.50 on 14/08/2026 (IFSC: SBIN0001234). POS port RS232 active.",
+            "--lang",
+            "en-IN",
+            "--json",
+        ])
+        .output()
+        .expect("run bulbul-safe sanitize upi");
+    assert!(out.status.success());
+    let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let text = val["text"].as_str().unwrap_or("");
+    assert!(
+        text.contains("one lakh twenty-five thousand rupees and fifty paise"),
+        "{text}"
+    );
+    assert!(text.contains("14th August 2026"), "{text}");
+    assert!(text.contains("IFSC S B I N 0 0 0 1 2 3 4"), "{text}");
+    assert!(text.contains("RS232"), "{text}");
+    assert!(!text.contains("<b>"), "{text}");
+}
+
+#[test]
+fn sanitize_marathi_regional_passthrough_strips_markup_only() {
+    let out = cli()
+        .args([
+            "sanitize",
+            "--text",
+            "<b>हवामान इशारा:</b> तापमान 34°C, भाव ₹2,400. [YAWN]",
+            "--lang",
+            "mr-IN",
+            "--json",
+        ])
+        .output()
+        .expect("run bulbul-safe sanitize mr");
+    assert!(out.status.success());
+    let val: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let text = val["text"].as_str().unwrap_or("");
+    assert!(text.contains("34°C"), "{text}");
+    assert!(text.contains("₹2,400"), "{text}");
+    assert!(!text.contains("<b>"), "{text}");
+    assert!(!text.contains("[YAWN]"), "{text}");
+    assert!(!text.contains("rupees"), "{text}");
+    assert!(!text.contains("Celsius"), "{text}");
+}

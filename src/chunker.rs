@@ -213,12 +213,31 @@ fn split_sentences(text: &str) -> Vec<Unit> {
             let is_terminal = matches!(c, '.' | '!' | '?' | '।' | '॥' | '۔');
             if is_terminal {
                 let dot_idx = i;
-                // Include immediately following closing quotes/parens in the same sentence.
-                while let Some(&q) = chars.get(i + 1) {
-                    if matches!(q, '"' | '\'' | '\u{201D}' | '\u{2019}' | ')') {
+                // Compute abbreviation check before absorbing trailing closing quotes/tags.
+                let is_abbrev = c == '.' && is_abbreviation_before_dot(&buf);
+                // Include immediately following closing quotes/parens/emotion-closing tags in the same sentence.
+                loop {
+                    let mut advanced = false;
+                    if let Some(&q) = chars.get(i + 1)
+                        && matches!(q, '"' | '\'' | '\u{201D}' | '\u{2019}' | ')')
+                    {
                         buf.push(q);
                         i += 1;
-                    } else {
+                        advanced = true;
+                    } else if chars.get(i + 1) == Some(&'<') && chars.get(i + 2) == Some(&'/') {
+                        let rem: String = chars[i + 1..].iter().collect();
+                        if let Some(m) = re_emotion_tag().find(&rem)
+                            && m.start() == 0
+                            && m.as_str().starts_with("</")
+                        {
+                            let tag_str = m.as_str();
+                            let tag_len = tag_str.chars().count();
+                            buf.push_str(tag_str);
+                            i += tag_len;
+                            advanced = true;
+                        }
+                    }
+                    if !advanced {
                         break;
                     }
                 }
@@ -229,7 +248,6 @@ fn split_sentences(text: &str) -> Vec<Unit> {
                         .is_some_and(|ch| ch.is_ascii_digit());
                 let next_is_digit = chars.get(i + 1).is_some_and(|ch| ch.is_ascii_digit());
                 let is_decimal = c == '.' && prev_is_digit && next_is_digit;
-                let is_abbrev = c == '.' && is_abbreviation_before_dot(&buf);
 
                 if next_is_space_or_end && !is_decimal && !is_abbrev {
                     let trimmed = buf.trim();
@@ -532,16 +550,28 @@ pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
         }
 
         let mut working_raw = raw.text.as_str();
-        // If a continuation chunk begins with an unmatched closing tag matching the active emotion,
-        // pop it and strip the orphan closer so following neutral text is labeled accurately.
-        if opts.carry_emotion
-            && let Some(active) = stack.last().cloned()
-        {
-            let close_tok = format!("</{active}>");
-            let trimmed_start = working_raw.trim_start();
-            if let Some(after) = trimmed_start.strip_prefix(&close_tok) {
-                stack.pop();
-                working_raw = after.trim_start();
+        // If a continuation chunk begins with one or more unmatched closing tags matching active
+        // emotions on the stack, pop and strip them so following text is labeled accurately.
+        if opts.carry_emotion {
+            loop {
+                let trimmed_start = working_raw.trim_start();
+                let mut matched_len: Option<(usize, usize)> = None;
+                if let Some(caps) = re_emotion_tag().captures(trimmed_start)
+                    && let Some(m) = caps.get(0)
+                    && m.start() == 0
+                    && &caps[1] == "/"
+                {
+                    let tag = caps[2].to_lowercase();
+                    if let Some(pos) = stack.iter().rposition(|t| t == &tag) {
+                        matched_len = Some((pos, m.end()));
+                    }
+                }
+                if let Some((pos, end)) = matched_len {
+                    stack.remove(pos);
+                    working_raw = trimmed_start[end..].trim_start();
+                } else {
+                    break;
+                }
             }
         }
 

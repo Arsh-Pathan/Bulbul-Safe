@@ -5,7 +5,7 @@ Matches the Rust `bulbul-safe` v0.4.1 core using only the Python standard librar
 - Entity-before-strip HTML/SSML/Markdown sanitizer (preserves math `<`/`>`, `||`, `[sic]`)
 - Language-aware Indian numbering, INR currency, DD/MM/YYYY date, OTP, URL, and danda normalizer
 - Unicode-safe sentence/clause/token chunker with tag-reserve, abbreviation guards, and tag stack
-- `/text-to-speech/stream` endpoint mode (buffered body) and persistent HTTP/HTTPS connection pooling
+- `/text-to-speech/stream` incremental streaming (`synthesize_stream_with_callback`) and persistent HTTP/HTTPS connection pooling
 - AIMD adaptive concurrency limiter, shared cooldown outside slot, RFC 9110 Retry-After,
   3-state circuit breaker, and sibling task cancellation on error
 - Pure-stdlib ungated K-weighted LUFS estimate and Hann crossfade stitching (full BS.1770-4 gated LUFS, 4x dBTP, edge-silence trim, zero-crossing alignment, and TPDF dither run in Rust)
@@ -308,7 +308,7 @@ _CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\r?\n.*?```|```[^`\n]+```", re.DO
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE[^>]*>", re.IGNORECASE)
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style)(?:\s[^>]*)?>.*?(?:</(?:script|style)>|$)", re.IGNORECASE | re.DOTALL)
-_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:-]+\|[\s|:-]*$", re.MULTILINE)
+_MD_TABLE_SEP_RE = re.compile(r"^[ \t]*(?:\|[ \t:-]+\|[ \t:|-]*|[:-][ \t:-]*\|[ \t:|-]*)$", re.MULTILINE)
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
@@ -838,15 +838,18 @@ def sanitize_for_bulbul(
         _push_event(events, "strip_zero_width", "zero-width Unicode")
         text = cleaned_zw
 
-    # Neutralize escaped/mixed-delimiter Bulbul emotion, sound, and paren-direction tags before unescaping.
+    def _strip_md_chars(s: str) -> str:
+        return "".join(ch for ch in s if ch not in "*_~`")
+
+    # Neutralize escaped/mixed-delimiter/Markdown-obfuscated Bulbul emotion, sound, and paren-direction tags before unescaping.
     def _esc_emo_sub(m: re.Match[str]) -> str:
-        name = (m.group(1) or m.group(2) or "").lower()
+        name = _strip_md_chars(m.group(1) or m.group(2) or "").lower()
         if name in VALID_EMOTION_TAGS or name in _EMOTION_ALIASES or name in _SOUND_ALIASES:
             return " "
         return m.group(0)
 
     text_no_esc_emo = re.sub(
-        r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+        r"(?i)(?:&lt;|&lt(?=\s|/)|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&gt;|&gt(?![a-z0-9])|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&gt;|&gt(?![a-z0-9])|&#0*62;?|&#x0*3e;?)",
         _esc_emo_sub,
         text,
     )
@@ -855,7 +858,7 @@ def sanitize_for_bulbul(
         text = text_no_esc_emo
 
     def _esc_snd_sub(m: re.Match[str]) -> str:
-        raw_name = m.group(1) or m.group(2) or ""
+        raw_name = _strip_md_chars(m.group(1) or m.group(2) or "")
         name = raw_name.lower()
         upper = raw_name.upper()
         if upper in VALID_SOUND_TAGS or name in _SOUND_ALIASES or name in _VOCAL_BRACKETS:
@@ -863,7 +866,7 @@ def sanitize_for_bulbul(
         return m.group(0)
 
     text_no_esc_snd = re.sub(
-        r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+        r"(?i)(?:&lbrack;|&lsqb;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&rbrack;|&rsqb;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&rbrack;|&rsqb;|&#0*93;?|&#x0*5d;?)",
         _esc_snd_sub,
         text,
     )
@@ -872,13 +875,13 @@ def sanitize_for_bulbul(
         text = text_no_esc_snd
 
     def _esc_paren_sub(m: re.Match[str]) -> str:
-        key = (m.group(1) or m.group(2) or "").strip().lower()
+        key = _strip_md_chars(m.group(1) or m.group(2) or "").strip().lower()
         if key in _PAREN_DIRECTIONS:
             return " "
         return m.group(0)
 
     text_no_esc_paren = re.sub(
-        r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
+        r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
         _esc_paren_sub,
         text,
     )
@@ -915,6 +918,42 @@ def sanitize_for_bulbul(
     text = _CODE_FENCE_RE.sub(code_placeholder, text)
     if text != before:
         _push_event(events, "replace_code_fence", "code fence")
+
+    # Neutralize raw Markdown-obfuscated Bulbul directives (`<an**gry**>`, `[LA**UGH**]`, `(whisper**ing**)`)
+    # before stripping Markdown syntax so emphasis markers cannot reconstitute live tags.
+    before_obf = text
+
+    def _obf_angle_sub(m: re.Match[str]) -> str:
+        raw = m.group(1)
+        if not any(ch in raw for ch in "*_~`"):
+            return m.group(0)
+        name = _strip_md_chars(raw).lower()
+        if name in VALID_EMOTION_TAGS or name in _EMOTION_ALIASES or name in _SOUND_ALIASES:
+            return " "
+        return m.group(0)
+
+    def _obf_bracket_sub(m: re.Match[str]) -> str:
+        raw = m.group(1)
+        if not any(ch in raw for ch in "*_~`"):
+            return m.group(0)
+        cleaned = _strip_md_chars(raw)
+        if cleaned.upper() in VALID_SOUND_TAGS or cleaned.lower() in _SOUND_ALIASES or cleaned.lower() in _VOCAL_BRACKETS:
+            return " "
+        return m.group(0)
+
+    def _obf_paren_sub(m: re.Match[str]) -> str:
+        raw = m.group(1)
+        if not any(ch in raw for ch in "*_~`"):
+            return m.group(0)
+        if _strip_md_chars(raw).strip().lower() in _PAREN_DIRECTIONS:
+            return " "
+        return m.group(0)
+
+    text = re.sub(r"(?i)</?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*>", _obf_angle_sub, text)
+    text = re.sub(r"(?i)\[/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*\]", _obf_bracket_sub, text)
+    text = re.sub(r"(?i)\(\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*\)", _obf_paren_sub, text)
+    if text != before_obf:
+        _push_event(events, "strip_obfuscated_tag", "Markdown-obfuscated tag")
 
     before = text
     text = _MD_TABLE_SEP_RE.sub("", text)
@@ -967,6 +1006,12 @@ def sanitize_for_bulbul(
     text = _MD_BULLET_RE.sub("", text)
     if text != before:
         _push_event(events, "strip_markdown", "Markdown syntax")
+    before_blocks2 = text
+    text = _COMMENT_RE.sub(" ", text)
+    text = _DOCTYPE_RE.sub(" ", text)
+    text = _SCRIPT_STYLE_RE.sub(" ", text)
+    if text != before_blocks2:
+        _push_event(events, "strip_html_blocks", "reconstituted HTML block")
 
     if not strip_all_tags and map_aliases:
         def _replace_paren(m: re.Match[str]) -> str:
@@ -1209,12 +1254,23 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
             buf += c
             if c in ".!?।॥۔":
                 dot_idx = i
-                while i + 1 < len(para) and para[i + 1] in "\"'\u201D\u2019)":
-                    i += 1
-                    buf += para[i]
+                is_ab = c == "." and _is_abbrev_dot(buf)
+                while i + 1 < len(para):
+                    if para[i + 1] in "\"'\u201D\u2019)":
+                        i += 1
+                        buf += para[i]
+                    elif para[i + 1] == "<" and i + 2 < len(para) and para[i + 2] == "/":
+                        em = re.match(r"</(?:happy|sad|angry|fear|confused|lust|whisper|shout)>", para[i + 1 :], re.IGNORECASE)
+                        if em:
+                            buf += em.group(0)
+                            i += len(em.group(0))
+                        else:
+                            break
+                    else:
+                        break
                 next_ok = (i + 1 >= len(para)) or para[i + 1].isspace()
                 is_dec = c == "." and dot_idx > 0 and i + 1 < len(para) and para[dot_idx - 1].isdigit() and para[i + 1].isdigit()
-                if next_ok and not is_dec and not (c == "." and _is_abbrev_dot(buf)):
+                if next_ok and not is_dec and not is_ab:
                     if buf.strip():
                         units.append((buf.strip(), "sentence"))
                     buf = ""
@@ -1288,12 +1344,16 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
             continue
 
         working_raw = raw
-        if carry_emotion and stack:
-            close_tok = f"</{stack[-1]}>"
-            stripped_raw = working_raw.lstrip()
-            if stripped_raw.startswith(close_tok):
-                stack.pop()
-                working_raw = stripped_raw[len(close_tok):].lstrip()
+        if carry_emotion:
+            while True:
+                stripped_raw = working_raw.lstrip()
+                cm = tag_re.match(stripped_raw)
+                if cm and cm.group(1) == "/" and cm.group(2).lower() in VALID_EMOTION_TAGS and cm.group(2).lower() in stack:
+                    tg = cm.group(2).lower()
+                    stack.pop(len(stack) - 1 - stack[::-1].index(tg))
+                    working_raw = stripped_raw[cm.end():].lstrip()
+                else:
+                    break
 
         lead_m = tag_re.match(working_raw)
         leading = lead_m.group(2).lower() if (lead_m and lead_m.group(1) != "/" and lead_m.group(2).lower() in VALID_EMOTION_TAGS) else None
@@ -1330,14 +1390,15 @@ def _levenshtein(a: Sequence[object], b: Sequence[object]) -> int:
     return prev[n]
 
 
-def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
-    def _norm(s: str) -> str:
-        folded = _fold_indic_digits(s)
-        no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", folded)
-        t = re.sub(r"[.,!?;:\"'‘’“”()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
-        return " ".join(w.lower() for w in t.split())
+def _normalize_for_alignment(s: str) -> str:
+    folded = _fold_indic_digits(s)
+    no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", folded)
+    t = re.sub(r"[.,!?;:\"'‘’“”()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
+    return " ".join(w.lower() for w in t.split())
 
-    rn, hn = _norm(reference), _norm(hypothesis)
+
+def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
+    rn, hn = _normalize_for_alignment(reference), _normalize_for_alignment(hypothesis)
     rw, hw = rn.split(), hn.split()
     we = _levenshtein(rw, hw)
     rc, hc = list(rn.replace(" ", "")), list(hn.replace(" ", ""))
@@ -1351,21 +1412,26 @@ def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
 
 
 def detect_repetition_loops(reference: str, hypothesis: str) -> List[str]:
-    """Detect repeated 3-gram phrases appearing >=3 times in hypothesis but <2 times in reference."""
-    def _ngrams(s: str, n: int = 3) -> Dict[Tuple[str, ...], int]:
-        cleaned = re.sub(r"[.,!?;:\"'‘’“”()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(s))
-        words = [w.lower() for w in cleaned.split()]
-        counts: Dict[Tuple[str, ...], int] = {}
-        if len(words) < n:
-            return counts
-        for i in range(len(words) - n + 1):
-            g = tuple(words[i : i + n])
-            counts[g] = counts.get(g, 0) + 1
-        return counts
-
-    ref_g = _ngrams(reference, 3)
-    hyp_g = _ngrams(hypothesis, 3)
-    return sorted(" ".join(g) for g, c in hyp_g.items() if c >= 3 and ref_g.get(g, 0) < 2)
+    """Detect repeated 3-gram loops and word-inflation hallucinations (parity with Rust src/eval.rs)."""
+    r_words = _normalize_for_alignment(reference).split()
+    h_words = _normalize_for_alignment(hypothesis).split()
+    flags: List[str] = []
+    if len(h_words) >= 9:
+        ref_counts: Dict[str, int] = {}
+        for i in range(max(0, len(r_words) - 2)):
+            g = " ".join(r_words[i : i + 3])
+            ref_counts[g] = ref_counts.get(g, 0) + 1
+        hyp_counts: Dict[str, int] = {}
+        for i in range(len(h_words) - 2):
+            g = " ".join(h_words[i : i + 3])
+            hyp_counts[g] = hyp_counts.get(g, 0) + 1
+        for gram, count in hyp_counts.items():
+            if count >= 3 and count > ref_counts.get(gram, 0) + 1:
+                flags.append(f'3-gram loop ({count}x): "{gram}"')
+    if r_words and (len(h_words) / len(r_words)) > 1.40:
+        flags.append(f"word inflation ({len(h_words)} hyp vs {len(r_words)} ref)")
+    flags.sort()
+    return flags
 
 
 def check_duration_anomaly(text: str, duration_ms: float, pace: float = 1.0, is_indic: bool = False) -> DurationAnomaly:
@@ -1394,7 +1460,7 @@ def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
         while pos + 8 <= len(buf):
             cid = buf[pos : pos + 4]
             csize = struct.unpack_from("<I", buf, pos + 4)[0]
-            if cid == b"fmt " and pos + 24 <= len(buf):
+            if cid == b"fmt " and pos + 24 <= len(buf) and csize >= 16:
                 ftag, ch, sr = struct.unpack_from("<HHI", buf, pos + 8)
                 bps = struct.unpack_from("<H", buf, pos + 22)[0]
                 fmt_info = (ftag, ch, sr, bps)
@@ -1407,7 +1473,7 @@ def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
             ftag, ch, sr, bps = fmt_info
             if ftag != 1:
                 raise ValueError(f"Unsupported compressed WAV format tag: {ftag}")
-            if sr <= 0 or ch <= 0:
+            if not (4000 <= sr <= 384000) or not (1 <= ch <= 8):
                 raise ValueError("Invalid WAV header")
             if bps != 16:
                 raise ValueError(f"Unsupported WAV bit depth {bps}; only 16-bit PCM is supported")
@@ -1426,7 +1492,7 @@ def _parse_wav(buf: bytes) -> Tuple[int, int, int, bytes]:
             raise ValueError(f"Unsupported compressed WAV format: {wf.getcomptype()}")
         ch, sr, bps = wf.getnchannels(), wf.getframerate(), wf.getsampwidth() * 8
         pcm = wf.readframes(wf.getnframes())
-    if sr <= 0 or ch <= 0:
+    if not (4000 <= sr <= 384000) or not (1 <= ch <= 8):
         raise ValueError("Invalid WAV header")
     if bps != 16:
         raise ValueError(f"Unsupported WAV bit depth {bps}; only 16-bit PCM is supported")
@@ -1545,11 +1611,14 @@ def stitch_wav_buffers(
     if len(parsed) == 1:
         return chunks[0]
 
+    max_stitch_samples = 100_000_000
+    safe_xfade_ms = max(0.0, min(1000.0, crossfade_ms)) if math.isfinite(crossfade_ms) else 15.0
+
     def _gap_sec_after(idx: int) -> float:
         if pause_override_sec is not None:
-            return max(0.0, pause_override_sec)
+            return max(0.0, min(60.0, pause_override_sec)) if math.isfinite(pause_override_sec) else 0.0
         if pause_sec > 0.0:
-            return pause_sec
+            return max(0.0, min(60.0, pause_sec)) if math.isfinite(pause_sec) else 0.0
         if boundaries and idx < len(boundaries):
             return {"clause": 0.12, "sentence": 0.26, "paragraph": 0.50, "end": 0.0}.get(boundaries[idx], 0.26)
         return 0.0
@@ -1573,12 +1642,17 @@ def stitch_wav_buffers(
                             fc[i * ch0 + c] *= w_in
                         if idx + 1 < len(float_chunks) and next_gap > 0.0:
                             fc[(frames - n + i) * ch0 + c] *= w_out
+            if len(out) + len(fc) > max_stitch_samples:
+                raise ValueError("Stitched audio exceeds maximum sample limit")
             out.extend(fc)
             if idx + 1 < len(float_chunks) and next_gap > 0.0:
-                out.extend([0.0] * (int(round(sr0 * next_gap)) * ch0))
+                gap_samples = int(round(sr0 * next_gap)) * ch0
+                if len(out) + gap_samples > max_stitch_samples:
+                    raise ValueError("Stitched audio exceeds maximum sample limit")
+                out.extend([0.0] * gap_samples)
         return _encode_wav_samples(sr0, ch0, out)
 
-    xfade_n = max(2, int(round((crossfade_ms / 1000.0) * sr0)))
+    xfade_n = max(2, int(round((safe_xfade_ms / 1000.0) * sr0)))
     out = list(float_chunks[0])
     for nxt in float_chunks[1:]:
         n = min(xfade_n, len(out) // ch0, len(nxt) // ch0)
@@ -1590,8 +1664,13 @@ def stitch_wav_buffers(
                 for c in range(ch0):
                     oi = tail_start + k * ch0 + c
                     out[oi] = out[oi] * w_out + nxt[k * ch0 + c] * w_in
-            out.extend(nxt[n * ch0 :])
+            rem = nxt[n * ch0 :]
+            if len(out) + len(rem) > max_stitch_samples:
+                raise ValueError("Stitched audio exceeds maximum sample limit")
+            out.extend(rem)
         else:
+            if len(out) + len(nxt) > max_stitch_samples:
+                raise ValueError("Stitched audio exceeds maximum sample limit")
             out.extend(nxt)
     return _encode_wav_samples(sr0, ch0, out)
 
@@ -1978,8 +2057,10 @@ class BulbulSafeClient:
                             await self._record_failure(epoch)
                         raise BulbulAPIError(status, raw_data.decode("utf-8", errors="replace")[:260])
                     else:
-                        await self._record_success(epoch, rtt_ms)
                         if opts.mode == "stream":
+                            if not raw_data:
+                                raise BulbulError("Empty audio payload returned by API")
+                            await self._record_success(epoch, rtt_ms)
                             rid = hdrs.get("x-request-id")
                             w_raw = hdrs.get("x-tts-warnings", "")
                             try:
@@ -1987,6 +2068,7 @@ class BulbulSafeClient:
                             except json.JSONDecodeError:
                                 warns = []
                             return raw_data, rid, list(warns), guards, attempt
+                        await self._record_success(epoch, rtt_ms)
                         parsed = json.loads(raw_data.decode("utf-8"))
                         audios = parsed.get("audios") or []
                         if not audios or not audios[0]:
@@ -2029,8 +2111,14 @@ class BulbulSafeClient:
         if not sanitized.text or not sanitized.has_speakable_text:
             raise ValueError("Input text is empty after sanitization")
 
-        model_cap = 2450 if opts.model == "bulbul:v4-flash" else (1485 if opts.model in ("bulbul:v3", "bulbul:v2") else 485)
-        chunks = chunk_text(sanitized.text, max_chars=min(opts.max_chars, model_cap), carry_emotion=opts.carry_emotion)
+        if opts.model == "bulbul:v4-flash":
+            model_cap, rec_chars = 2485, 1800
+        elif opts.model in ("bulbul:v3", "bulbul:v2"):
+            model_cap, rec_chars = 1485, 1200
+        else:
+            model_cap, rec_chars = 485, 440
+        base_max = rec_chars if opts.max_chars == 440 else opts.max_chars
+        chunks = chunk_text(sanitized.text, max_chars=min(base_max, model_cap), carry_emotion=opts.carry_emotion)
         repairs = list(sanitized.repairs)
         codec = opts.output_audio_codec.lower()
         effective_opts = opts
@@ -2128,7 +2216,10 @@ def _extract_refine_numbers(text: str) -> Dict[str, int]:
         folded = nxt
     counts: Dict[str, int] = {}
     for m in _REFINE_NUM_RE.finditer(folded):
-        k = _canonicalize_num(m.group(0))
+        raw = m.group(0)
+        if raw.startswith("-") and m.start() > 0 and folded[m.start() - 1].isascii() and folded[m.start() - 1].isdigit():
+            raw = raw[1:]
+        k = _canonicalize_num(raw)
         counts[k] = counts.get(k, 0) + 1
     return counts
 
@@ -2141,10 +2232,11 @@ def _canonicalize_num(raw: str) -> str:
         s = f"{whole}.{trimmed}" if trimmed else whole
     return s
 _REFINE_TAG_RE = re.compile(
-    r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>"
+    r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|joy|joyful|cheerful|nervous|scared|afraid|furious|mad|whispering|hushed|yell|scream|screaming|shouting|grief|crying|puzzled|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>"
     r"|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]"
-    r"|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)"
-    r"|(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])"
+    r"|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|joy|joyful|cheerful|nervous|scared|afraid|furious|mad|whispering|hushed|yell|scream|screaming|shouting|grief|crying|puzzled|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)"
+    r"|(?:&lbrack;|&lsqb;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&rsqb;|&#0*93;?|&#x0*5d;?|])"
+    r"|(?:\(|&lpar;|&#0*40;?|&#x0*28;?)\s*(?:whispering|hushed|shouting|screaming|crying|laugh|laughs|laughing|giggle|giggles|chuckle|chuckles|sigh|sighs|sighing|cough|coughs|coughing|sob|sobs|weep|weeps|cries|cry)\s*(?:\)|&rpar;|&#0*41;?|&#x0*29;?)"
 )
 _REFINE_PREAMBLES = (
     "sure,",

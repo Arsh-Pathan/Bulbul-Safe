@@ -103,6 +103,6 @@ Refresh/inspect speaker catalog metadata from the API.
 3. `cargo test --doc`
 4. `cargo clippy --all-targets -- -D warnings`
 5. `cargo test --all-targets`
-6. `cargo build --release --bin bulbul-safe`
+6. `cargo build --release --bin bulbul-safe` + CLI smoke tests (`--dry-run`, `eval`, `refine --offline`)
 7. `python -m unittest discover -s sdk/python -v`
 8. `npm ci && npm run build` (static export in `web/`)

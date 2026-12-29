@@ -54,7 +54,7 @@ Raw text / HTML / Markdown / PDF
         |
         v
 [6] Evaluation Harness (src/eval.rs, src/bin/bulbul-safe.rs)
-    - Wagner-Fischer WER/CER (HTML-stripped alignment)
+    - Wagner-Fischer WER/CER (HTML-stripped & Indic-digit-folded alignment)
     - 3-gram repetition loop detection
     - Modified Z-score duration anomaly check
     - JSON, JUnit XML, Markdown outputs & baseline diffing
@@ -62,8 +62,8 @@ Raw text / HTML / Markdown / PDF
 
 ## Concurrency & Failure Handling
 
-- **AIMD Limiter:** Starts within the configured ceiling (`<= 4`). Successful requests increment the window additively after a clean streak; HTTP `429` or `503` cuts the window multiplicatively and records a shared `cooldown_until` timestamp outside the semaphore permit so sleeping tasks do not starve active slots.
-- **Circuit Breaker:** Tracks the failure rate over a sliding window of recent outcomes. When the threshold trips, calls fail fast with `BulbulError::CircuitOpen` until the cooldown elapses, then a single half-open probe determines whether to close or re-open.
+- **AIMD Limiter:** Starts within the configured ceiling (`<= 4`). Successful requests increment the window additively after a clean streak; HTTP `429` cuts the window multiplicatively and records a shared `cooldown_until` timestamp outside the semaphore permit so sleeping tasks do not starve active slots (`503` retries with backoff).
+- **Circuit Breaker:** Tracks the failure rate over a sliding window of recent outcomes. When the threshold trips, calls fail fast with `BulbulError::CircuitOpen` until the cooldown elapses, then two consecutive half-open probe successes close the breaker (a failure re-opens it).
 - **Sibling Cancellation:** Multi-chunk `speak()` runs chunks on a `tokio::task::JoinSet`. On any error escaping `synthesize_chunk`, `set.abort_all()` cancels remaining in-flight tasks immediately to avoid wasted quota.
 
 ## Feature Flags
@@ -73,4 +73,4 @@ Raw text / HTML / Markdown / PDF
 
 ## Parity Strategy
 
-Both Rust (`tests/integration.rs`) and Python (`sdk/python/test_bulbul_safe.py`) execute the exact same test cases from [`fixtures/parity.json`](../fixtures/parity.json) covering sanitization, math/code preservation, Indic normalization, chunking, and WER/CER calculation.
+Both Rust (`tests/integration.rs`) and Python (`sdk/python/test_bulbul_safe.py`) execute the exact same test cases from [`fixtures/parity.json`](../fixtures/parity.json) covering sanitization, math/code preservation, Indic normalization, chunking, `verify_refinement`, `detect_repetition_loops`, and WER/CER calculation.

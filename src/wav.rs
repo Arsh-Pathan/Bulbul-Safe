@@ -276,6 +276,9 @@ pub fn inspect_wav_clipping(buf: &[u8]) -> Result<ClippingReport, WavError> {
 /// Apply uniform peak attenuation when audio exceeds `ceiling_dbfs` (e.g. `-0.8 dBFS`).
 /// Does not reconstruct waveforms already flat-topped by upstream synthesis.
 pub fn apply_headroom_ceiling(buf: &[u8], ceiling_dbfs: f64) -> Result<(Vec<u8>, bool), WavError> {
+    if !ceiling_dbfs.is_finite() || ceiling_dbfs <= -96.0 {
+        return Err(WavError::MalformedHeader);
+    }
     let parsed = parse_wav(buf)?;
     let ceiling_linear = 10f64.powf(ceiling_dbfs.min(-0.1) / 20.0);
     let mut max_abs: f64 = 0.0;

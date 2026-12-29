@@ -405,6 +405,123 @@ fn shared_parity_fixture_passes_in_rust() {
         assert_eq!(m.wer, case["expected_wer"].as_f64().unwrap());
         assert_eq!(m.cer, case["expected_cer"].as_f64().unwrap());
     }
+
+    for case in fixture["refine_cases"].as_array().unwrap() {
+        let opts = bulbul_safe::RefineOptions {
+            mode: bulbul_safe::RefineMode::parse(case["mode"].as_str().unwrap()),
+            language_code: "en-IN".into(),
+            strict_numbers: true,
+        };
+        let got: Vec<String> = bulbul_safe::verify_refinement(
+            case["original"].as_str().unwrap(),
+            case["candidate"].as_str().unwrap(),
+            &opts,
+        )
+        .into_iter()
+        .map(|v| v.rule_id)
+        .collect();
+        let expected: Vec<String> = case["expected_violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(got, expected, "refine_case {}", case["id"]);
+    }
+
+    for case in fixture["repetition_cases"].as_array().unwrap() {
+        let got = bulbul_safe::detect_repetition_loops(
+            case["reference"].as_str().unwrap(),
+            case["hypothesis"].as_str().unwrap(),
+        );
+        let expected: Vec<String> = case["expected_flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(got, expected, "repetition_case {}", case["id"]);
+    }
+}
+
+#[test]
+fn upgraded_indian_domain_scenarios_sanitize_and_chunk_cleanly() {
+    // 1. Hindi IRCTC announcement
+    let hi = sanitize_for_bulbul(
+        "यात्रीगण कृपया ध्यान दें | दिल्ली-मुंबई राजधानी एक्सप्रेस का किराया ₹2,450 है और ऑनलाइन बुकिंग पर 5% छूट मिलती है। तापमान 38°C है। Dr. शर्मा ने अपील की।",
+        &SanitizeOptions {
+            language_code: Some("hi-IN".into()),
+            ..Default::default()
+        },
+    );
+    assert!(hi.text.contains('।'), "{}", hi.text);
+    assert!(hi.text.contains("2,450 रुपये"), "{}", hi.text);
+    assert!(hi.text.contains("5 प्रतिशत"), "{}", hi.text);
+    assert!(hi.text.contains("38 डिग्री सेल्सियस"), "{}", hi.text);
+    assert!(hi.text.contains("डॉक्टर"), "{}", hi.text);
+    assert!(!hi.text.contains("rupees"), "{}", hi.text);
+
+    // 2. Varanasi dawn whisper carry across chunks
+    let story = "<whisper>सुबह के पाँच बजे दशाश्वमेध घाट पर कोहरा धीरे-धीरे गंगा की लहरों से उठ रहा था। दूर मंदिर की घंटियाँ और नाव के चप्पुओं की आहट पुराने शहर को जगा रही थीं।</whisper> तभी सूरज की पहली किरण फूट पड़ी!";
+    let chunks = chunk_text(
+        story,
+        &ChunkOptions {
+            max_chars: 140,
+            carry_emotion: true,
+        },
+    );
+    assert!(chunks.len() >= 2);
+    for c in &chunks {
+        assert!(c.chars <= 140, "chunk overflow: {}", c.chars);
+        assert!(!c.text.contains("<whisper> </whisper>"));
+    }
+
+    // 3. Tamil passthrough
+    let ta = sanitize_for_bulbul(
+        "<b>அறிவிப்பு:</b> வெப்பநிலை 100°C, விலை ₹500 &amp; 12% தள்ளுபடி. [YAWN]",
+        &SanitizeOptions {
+            language_code: Some("ta-IN".into()),
+            ..Default::default()
+        },
+    );
+    assert!(ta.text.contains("100°C"), "{}", ta.text);
+    assert!(ta.text.contains("₹500 & 12%"), "{}", ta.text);
+    assert!(!ta.text.contains("<b>") && !ta.text.contains("[YAWN]"));
+    assert!(
+        !ta.text.contains("rupees") && !ta.text.contains("Celsius") && !ta.text.contains(" and ")
+    );
+
+    // 4. Messy OCR Markdown table
+    let ocr = sanitize_for_bulbul(
+        "## [NCERT] Metals\n| Element | Temp | Cost |\n| --- | --- | --- |\n| Copper | 2562°C | ₹840 |",
+        &SanitizeOptions {
+            language_code: Some("en-IN".into()),
+            ..Default::default()
+        },
+    );
+    assert!(ocr.text.contains("[NCERT]"), "{}", ocr.text);
+    assert!(ocr.text.contains("2562 degrees Celsius"), "{}", ocr.text);
+    assert!(
+        ocr.text.contains("eight hundred forty rupees"),
+        "{}",
+        ocr.text
+    );
+
+    // 5. Malayalam cross-voice fallback
+    let client = BulbulSafeClient::new(ClientConfig::new("mock")).unwrap();
+    let prep = client.prepare_request(
+        "നമസ്കാരം!",
+        &SpeakOptions {
+            language_code: "ml-IN".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(prep.payload.speaker, "roopa_hi_narration");
+
+    // 6. ModelSpec::effective_chunk_chars for v4-flash
+    let flash_spec = bulbul_safe::ModelSpec::for_model("bulbul:v4-flash");
+    assert_eq!(flash_spec.effective_chunk_chars(440), 1800);
+    assert_eq!(flash_spec.effective_chunk_chars(900), 900);
 }
 
 #[cfg(feature = "companion")]

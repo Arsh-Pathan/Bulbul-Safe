@@ -18,19 +18,24 @@ use bulbul_safe::{
 
 const SAMPLES: &[(&str, &str, &str)] = &[
     (
-        "JEE Physics Note",
+        "NCERT Optics Note",
         "en-IN",
-        "<b>Exam Tip:</b> Work done is W = F × d. Kinetic energy KE = 1/2 mv^2, so doubling speed gives ≥ 4× energy at 100°C.",
+        "<b>[NCERT] Exam Tip:</b> For a thin lens, 1/f = 1/v - 1/u. At 100°C water boils; kinetic energy KE = 1/2 mv^2 scales ≥ 4× when speed doubles.",
     ),
     (
-        "Konkan Monsoon Story",
+        "IRCTC Hindi Announcement",
         "hi-IN",
-        "जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें किसी तबले की ताल की तरह बज रही थीं।",
+        "यात्रीगण कृपया ध्यान दें | दिल्ली-मुंबई राजधानी एक्सप्रेस का किराया ₹2,450 है और 5% छूट मिलती है। आज तापमान 38°C है।",
     ),
     (
-        "Urgent UPI Credit Alert",
+        "RBI UPI Fraud Alert",
         "en-IN",
-        "Dr. Rao sent ₹1,25,000.50 on 14/08/2026. OTP is 482910. Receipt: https://upi.example.com/tx?id=99",
+        "Dr. Kulkarni received ₹1,25,000.50 on 14/08/2026 (IFSC: SBIN0001234). OTP is 482910. Report: https://cybercrime.gov.in/report?id=99",
+    ),
+    (
+        "Marathi Mandi Advisory",
+        "mr-IN",
+        "<b>हवामान इशारा:</b> नाशिकमध्ये तापमान 34°C आणि कांद्याचा भाव ₹2,400 प्रति क्विंटल. [YAWN]",
     ),
 ];
 

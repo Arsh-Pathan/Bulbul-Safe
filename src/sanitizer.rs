@@ -313,7 +313,9 @@ fn re_script_style() -> &'static Regex {
 }
 fn re_md_table_sep() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]*$").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"(?m)^[ \t]*(?:\|[ \t:-]+\|[ \t:|-]*|[:-][ \t:-]*\|[ \t:|-]*)$").unwrap()
+    })
 }
 fn re_md_image() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -377,7 +379,7 @@ fn re_escaped_emotion_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
+            r"(?i)(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|<\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&gt;|&#0*62;?|&#x0*3e;?)",
         )
         .unwrap()
     })
@@ -386,7 +388,7 @@ fn re_escaped_sound_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z][a-z0-9_-]{0,24})\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?)",
+            r"(?i)(?:&lbrack;|&lsqb;|&#0*91;?|&#x0*5b;?)\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&rbrack;|&rsqb;|&#0*93;?|&#x0*5d;?|])|\[\s*/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*(?:&rbrack;|&rsqb;|&#0*93;?|&#x0*5d;?)",
         )
         .unwrap()
     })
@@ -395,10 +397,27 @@ fn re_escaped_paren_dir() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z][a-z\s]{1,22})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
+            r"(?i)(?:&lpar;|&#0*40;?|&#x0*28;?)\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*(?:&rpar;|&#0*41;?|&#x0*29;?|\))|\(\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*(?:&rpar;|&#0*41;?|&#x0*29;?)",
         )
         .unwrap()
     })
+}
+fn re_obf_angle_tag() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)</?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*>").unwrap())
+}
+fn re_obf_bracket_tag() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)\[/?\s*([a-z*_~`][a-z0-9*_~`-]{0,40})\s*\]").unwrap())
+}
+fn re_obf_paren_dir() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)\(\s*([a-z*_~`][a-z0-9*_~`\s]{1,38})\s*\)").unwrap())
+}
+fn strip_md_chars(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(*c, '*' | '_' | '~' | '`'))
+        .collect()
 }
 
 fn attrs_look_like_html(attrs: &str) -> bool {
@@ -577,8 +596,8 @@ fn decode_entities(input: &str, language_code: Option<&str>) -> (String, bool) {
                 "mdash" => " — ",
                 "ndash" => " - ",
                 "hellip" => "...",
-                "lbrack" => "[",
-                "rbrack" => "]",
+                "lbrack" | "lsqb" => "[",
+                "rbrack" | "rsqb" => "]",
                 "lpar" => "(",
                 "rpar" => ")",
                 "lt" => "<",
@@ -669,7 +688,7 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     text = re_escaped_emotion_tag()
         .replace_all(&text, |caps: &regex::Captures| {
             let raw_name = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
-            let name = raw_name.to_lowercase();
+            let name = strip_md_chars(raw_name).to_lowercase();
             if VALID_EMOTION_TAGS.contains(&name.as_str())
                 || map_emotion_alias(&name).is_some()
                 || map_sound_alias(&name).is_some()
@@ -687,8 +706,9 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     text = re_escaped_sound_tag()
         .replace_all(&text, |caps: &regex::Captures| {
             let raw_name = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
-            let name = raw_name.to_lowercase();
-            let upper = raw_name.to_uppercase();
+            let cleaned = strip_md_chars(raw_name);
+            let name = cleaned.to_lowercase();
+            let upper = cleaned.to_uppercase();
             if VALID_SOUND_TAGS.contains(&upper.as_str())
                 || map_sound_alias(&name).is_some()
                 || is_likely_vocal_bracket(&upper)
@@ -705,13 +725,8 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     let before_esc_paren = text.clone();
     text = re_escaped_paren_dir()
         .replace_all(&text, |caps: &regex::Captures| {
-            let key = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .unwrap()
-                .as_str()
-                .trim()
-                .to_lowercase();
+            let raw = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+            let key = strip_md_chars(raw).trim().to_lowercase();
             if map_paren_direction(&key).is_some() {
                 " ".to_string()
             } else {
@@ -765,6 +780,67 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
         .into_owned();
     if text != before_code {
         push_event(&mut events, "replace_code_fence", "code fence");
+    }
+
+    // 4b. Neutralize Markdown-obfuscated Bulbul directives (`<an**gry**>`, `[LA**UGH**]`, `(whisper**ing**)`)
+    //     BEFORE stripping Markdown syntax so emphasis markers cannot reconstitute live tags.
+    let before_obf = text.clone();
+    text = re_obf_angle_tag()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let raw = &caps[1];
+            if !raw.chars().any(|c| matches!(c, '*' | '_' | '~' | '`')) {
+                return caps[0].to_string();
+            }
+            let name = strip_md_chars(raw).to_lowercase();
+            if VALID_EMOTION_TAGS.contains(&name.as_str())
+                || map_emotion_alias(&name).is_some()
+                || map_sound_alias(&name).is_some()
+            {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    text = re_obf_bracket_tag()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let raw = &caps[1];
+            if !raw.chars().any(|c| matches!(c, '*' | '_' | '~' | '`')) {
+                return caps[0].to_string();
+            }
+            let cleaned = strip_md_chars(raw);
+            let upper = cleaned.to_uppercase();
+            let lower = cleaned.to_lowercase();
+            if VALID_SOUND_TAGS.contains(&upper.as_str())
+                || map_sound_alias(&lower).is_some()
+                || is_likely_vocal_bracket(&upper)
+            {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    text = re_obf_paren_dir()
+        .replace_all(&text, |caps: &regex::Captures| {
+            let raw = &caps[1];
+            if !raw.chars().any(|c| matches!(c, '*' | '_' | '~' | '`')) {
+                return caps[0].to_string();
+            }
+            let key = strip_md_chars(raw).trim().to_lowercase();
+            if map_paren_direction(&key).is_some() {
+                " ".to_string()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    if text != before_obf {
+        push_event(
+            &mut events,
+            "strip_obfuscated_tag",
+            "Markdown-obfuscated tag",
+        );
     }
 
     // 5. Strip Markdown tables (without touching `a || b`), images, links, headings, emphasis
@@ -865,6 +941,14 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     text = re_md_bullet().replace_all(&text, "").into_owned();
     if text != before_md {
         push_event(&mut events, "strip_markdown", "Markdown syntax");
+    }
+    // Re-strip comments/DOCTYPE/script/style in case Markdown removal reconstituted `<scr**ipt**>`.
+    let before_blocks2 = text.clone();
+    text = re_html_comment().replace_all(&text, " ").into_owned();
+    text = re_doctype().replace_all(&text, " ").into_owned();
+    text = re_script_style().replace_all(&text, " ").into_owned();
+    if text != before_blocks2 {
+        push_event(&mut events, "strip_html_blocks", "reconstituted HTML block");
     }
 
     // 6. Convert unambiguous parenthetical stage directions, e.g. (whispering), (laughs)

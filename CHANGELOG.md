@@ -2,6 +2,8 @@
 
 ## v0.4.1 — 2026-12-28
 
+> Hardening update (2026-12-29): closed final-audit gaps across Rust/Python/DrishtiBook (escaped `&lsqb;`/`&rsqb;` & Markdown-obfuscated tag neutralization, `</tag>` sentence split & nested closing-tag loop, `MAX_STITCH_SAMPLES` / WAV headroom guards, `effective_chunk_chars` & `max_chunks` enforcement, proxy-aware rate limiting + per-route `DefaultBodyLimit` + CSP/Referrer-Policy, `eval --compare --json` regression flags), expanded `tests/golden_suite.json` to 18 golden cases, upgraded all 9 examples & UI presets, and fixed LLM UI/a11y/state issues with zero look-wise changes.
+
 ### Added
 - `src/refiner.rs`: Optional LLM raw-text refinement layer (`sarvam-105b-conversations` at `temperature: 0.0`) with 4 modes (`clean-ocr`, `spoken`, `hinglish`, `table-to-prose`) and deterministic zero-hallucination/zero-tag-injection guardrails (`verify_refinement`), automatic fallback to `sanitize_for_bulbul`, CLI subcommand `bulbul-safe refine`, `POST /api/refine`, and optional `refine`/`refine_mode` on `/api/narrate`.
 - `sdk/python/bulbul_safe.py`: Stdlib parity for `verify_refinement` and `RefinementViolation`, plus explicit vocal/stage-direction allowlist and `&amp;` query-URL handling.

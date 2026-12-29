@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowRight, Check, ChevronDown, Copy } from "lucide-react";
@@ -75,7 +75,7 @@ async def main():
     with open("out.wav", "wb") as f:
         f.write(res.audio)
 
-    # HTTP /text-to-speech/stream endpoint mode (buffered body)
+    # Incremental HTTP /text-to-speech/stream (on_chunk callback supported)
     sres = await client.speak(
         "Hello from bulbul-safe.",
         SpeakOptions(mode="stream", language_code="en-IN", output_audio_codec="mp3"),
@@ -135,7 +135,7 @@ const PROBE_META: Record<string, { group: "guard" | "limits" | "routing"; title:
     group: "routing",
     title: "Cold HTTP streaming latency",
     summary: "Headers 206 ms, first audio chunk 216 ms, 203,128 bytes in 1,514 ms.",
-    guard: "Streaming in Rust (synthesize_stream_with_callback) and buffered /stream mode in Python.",
+    guard: "Incremental streaming in both Rust (synthesize_stream_with_callback) and Python (SpeakOptions(mode=\"stream\") / on_chunk).",
   },
   regional_and_hidden_voices: {
     group: "routing",
@@ -180,14 +180,33 @@ export default function DocsPage() {
   const [codeTab, setCodeTab] = useState<keyof typeof CODE_TABS>("rust");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [audit, setAudit] = useState<AuditEvidence | null>(null);
+  const [auditError, setAuditError] = useState("");
   const [filter, setFilter] = useState<"all" | "guard" | "limits" | "routing">("all");
   const [openProbe, setOpenProbe] = useState<string | null>("html_literal_readout");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    fetch("/api/audit-evidence")
-      .then((r) => parseJsonSafe<AuditEvidence>(r))
-      .then((d) => d.checks && setAudit(d))
-      .catch(() => {});
+    const controller = new AbortController();
+    fetch("/api/audit-evidence", { signal: controller.signal })
+      .then(async (r) => {
+        const d = await parseJsonSafe<AuditEvidence & { error?: string }>(r);
+        if (controller.signal.aborted) return;
+        if (!r.ok || !d.checks) {
+          setAuditError(d.error || `HTTP ${r.status}`);
+          return;
+        }
+        setAuditError("");
+        setAudit(d);
+      })
+      .catch((err) => {
+        if ((err as Error).name !== "AbortError") {
+          setAuditError((err as Error).message || "Failed to load audit evidence.");
+        }
+      });
+    return () => {
+      controller.abort();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -213,7 +232,8 @@ export default function DocsPage() {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
     } catch {
       // clipboard unavailable
     }
@@ -331,9 +351,9 @@ export default function DocsPage() {
                 >
                   <div className={`pillar-blur pointer-events-none absolute rounded-full blur-2xl ${orb1}`} aria-hidden="true" />
                   <div className={`pillar-blur pointer-events-none absolute rounded-full blur-2xl ${orb2}`} aria-hidden="true" />
-                  <MandalaWatermark className="pointer-events-none absolute h-40 w-40 text-white/18" />
+                  <MandalaWatermark className="pointer-events-none absolute h-40 w-40 text-white/18" aria-hidden="true" />
                   <div className="pillar-grain pointer-events-none absolute inset-0" aria-hidden="true" />
-                  <Icon className="relative z-10 h-10 w-10 drop-shadow-xs" />
+                  <Icon className="relative z-10 h-10 w-10 drop-shadow-xs" aria-hidden="true" />
                 </div>
                 <div className="p-4">
                   <div className="font-mono-code text-[10px] font-semibold uppercase tracking-widest text-[var(--muted)]">
@@ -353,7 +373,7 @@ export default function DocsPage() {
         <section id="proof" className="scroll-mt-24">
           <div className="mb-5">
             <div className="inline-flex items-center gap-1.5 font-mono-code text-[11px] font-semibold uppercase tracking-widest text-[var(--saffron)]">
-              <SparkleMark className="h-2.5 w-2.5" />
+              <SparkleMark className="h-2.5 w-2.5" aria-hidden="true" />
               <span>Why Guard TTS</span>
             </div>
             <h2 className="font-serif-display mt-1 m-0 text-[1.85rem] font-normal tracking-[-0.02em] text-[var(--ink)]">
@@ -423,7 +443,7 @@ export default function DocsPage() {
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 font-mono-code text-[11px] font-semibold uppercase tracking-widest text-[var(--saffron)]">
-                <SparkleMark className="h-2.5 w-2.5" />
+                <SparkleMark className="h-2.5 w-2.5" aria-hidden="true" />
                 <span>Quickstart</span>
               </div>
               <h2 className="font-serif-display mt-1 m-0 text-[1.85rem] font-normal tracking-[-0.02em] text-[var(--ink)]">
@@ -437,9 +457,11 @@ export default function DocsPage() {
                 return (
                   <button
                     key={k}
+                    id={`quickstart-tab-${k}`}
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    aria-controls="quickstart-panel"
                     onClick={() => setCodeTab(k)}
                     className={`relative rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
                       active
@@ -462,7 +484,12 @@ export default function DocsPage() {
             </div>
           </div>
 
-          <div role="tabpanel" aria-label={CODE_TABS[codeTab].label} className="overflow-hidden rounded-2xl border border-[#26293d] border-t-2 border-t-[#ffb086] bg-[#12141e] text-slate-100">
+          <div
+            id="quickstart-panel"
+            role="tabpanel"
+            aria-labelledby={`quickstart-tab-${codeTab}`}
+            className="overflow-hidden rounded-2xl border border-[#26293d] border-t-2 border-t-[#ffb086] bg-[#12141e] text-slate-100"
+          >
             <div className="flex items-center justify-between gap-2 border-b border-[#26293d] bg-[#181a26] px-4 py-2.5 font-mono-code text-xs text-slate-300">
               <span>{CODE_TABS[codeTab].header}</span>
               <button
@@ -470,25 +497,20 @@ export default function DocsPage() {
                 onClick={() => copyText("code", CODE_TABS[codeTab].code)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-sans text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
               >
-                {copiedKey === "code" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedKey === "code" ? <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
                 <span>{copiedKey === "code" ? "Copied" : "Copy"}</span>
               </button>
             </div>
-            <AnimatePresence mode="wait">
-              <motion.pre
-                key={codeTab}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.14 }}
-                className="m-0 overflow-x-auto p-5 font-mono-code text-[12.5px] leading-[1.68]"
-              >
-                <code>{CODE_TABS[codeTab].code}</code>
-              </motion.pre>
-            </AnimatePresence>
+            <pre
+              key={codeTab}
+              tabIndex={0}
+              className="m-0 overflow-x-auto p-5 font-mono-code text-[12.5px] leading-[1.68]"
+            >
+              <code>{CODE_TABS[codeTab].code}</code>
+            </pre>
           </div>
           <p className="mt-2.5 text-xs text-[var(--muted)]">
-            Python computes ungated K-weighted LUFS and buffered <code className="font-mono-code">/stream</code> responses; full BS.1770-4 gated DSP, 4x true-peak dBTP, edge trimming, zero-crossing alignment, TPDF dithering, and incremental streaming run in Rust.
+            Python computes ungated K-weighted LUFS and supports incremental <code className="font-mono-code">/stream</code> callbacks (<code className="font-mono-code">on_chunk</code>); full BS.1770-4 gated DSP, 4x true-peak dBTP, edge trimming, zero-crossing alignment, and TPDF dithering run in Rust.
           </p>
         </section>
 
@@ -497,7 +519,7 @@ export default function DocsPage() {
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-1.5 font-mono-code text-[11px] font-semibold uppercase tracking-widest text-[var(--saffron)]">
-                <SparkleMark className="h-2.5 w-2.5" />
+                <SparkleMark className="h-2.5 w-2.5" aria-hidden="true" />
                 <span>Live Evidence</span>
               </div>
               <h2 className="font-serif-display mt-1 m-0 text-[1.85rem] font-normal tracking-[-0.02em] text-[var(--ink)]">
@@ -537,8 +559,10 @@ export default function DocsPage() {
               return (
                 <div key={item.probe}>
                   <button
+                    id={`probe-btn-${item.probe}`}
                     type="button"
                     aria-expanded={isOpen}
+                    aria-controls={`probe-panel-${item.probe}`}
                     onClick={() => setOpenProbe(isOpen ? null : item.probe)}
                     className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[var(--surface-muted)]/60 cursor-pointer transition-colors"
                   >
@@ -566,6 +590,9 @@ export default function DocsPage() {
                   <AnimatePresence initial={false}>
                     {isOpen && (
                       <motion.div
+                        id={`probe-panel-${item.probe}`}
+                        role="region"
+                        aria-labelledby={`probe-btn-${item.probe}`}
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: "auto", opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
@@ -621,9 +648,14 @@ export default function DocsPage() {
                 </div>
               );
             })}
-            {!audit && (
+            {!audit && !auditError && (
               <div className="px-4 py-6 text-center text-xs text-[var(--muted)]">
                 Loading audit-evidence.json...
+              </div>
+            )}
+            {!audit && auditError && (
+              <div role="alert" className="px-4 py-6 text-center text-xs text-[var(--err)]">
+                Could not load audit-evidence.json: {auditError}
               </div>
             )}
           </div>

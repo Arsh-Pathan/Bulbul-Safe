@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   ArrowRight,
   Check,
@@ -66,6 +66,13 @@ const SAMPLES = [
     style: "formal",
     text: "<b>Exam Tip:</b> Water boils at 100&deg;C. [YAWN] (whispering) Always strip tags like <break time=\"1s\"/> and unknown cues like [SNEEZE] before synthesis.",
   },
+  {
+    label: "Messy OCR Table",
+    lang: "en-IN",
+    targetLang: "en-IN",
+    style: "formal",
+    text: "| Item | Price | Note |\n|---|---|---|\n| Solar Pump | ₹48,500 | 12.5% subsidy |\n| Drip Kit | ₹14,200 | [NCERT] ref |",
+  },
 ];
 
 const LANG_NAMES: Record<string, string> = {
@@ -110,7 +117,7 @@ export default function ReaderPage() {
   const [targetLang, setTargetLang] = useState("hi-IN");
   const [style, setStyle] = useState("hinglish");
   const [voices, setVoices] = useState<VoiceItem[]>([]);
-  const [voiceCount, setVoiceCount] = useState(224);
+  const [voiceCount, setVoiceCount] = useState(0);
   const [voiceQuery, setVoiceQuery] = useState("");
   const [speaker, setSpeaker] = useState("");
   const [pace, setPace] = useState(1.0);
@@ -133,6 +140,7 @@ export default function ReaderPage() {
 
   const [doubtInput, setDoubtInput] = useState("");
   const [doubtStatus, setDoubtStatus] = useState("");
+  const [doubtLoading, setDoubtLoading] = useState(false);
   const [doubtAnswer, setDoubtAnswer] = useState<{
     q: string;
     a: string;
@@ -177,6 +185,34 @@ export default function ReaderPage() {
   const fileRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      try {
+        if (recorderRef.current && recorderRef.current.state === "recording") {
+          recorderRef.current.onstop = null;
+          recorderRef.current.stream?.getTracks().forEach((t) => t.stop());
+          recorderRef.current.stop();
+        }
+      } catch {
+        // ignore recorder teardown errors
+      }
+      try {
+        if (dictateRecRef.current && dictateRecRef.current.state === "recording") {
+          dictateRecRef.current.onstop = null;
+          dictateRecRef.current.stream?.getTracks().forEach((t) => t.stop());
+          dictateRecRef.current.stop();
+        }
+      } catch {
+        // ignore recorder teardown errors
+      }
+    };
+  }, []);
 
   const loadVoices = useCallback(
     async (lang: string, q: string, st: string, signal?: AbortSignal) => {
@@ -286,9 +322,11 @@ export default function ReaderPage() {
       };
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (!mountedRef.current) return;
         const blob = new Blob(micChunksRef.current, { type: actualMime });
         const reader = new FileReader();
         reader.onloadend = async () => {
+          if (!mountedRef.current) return;
           const b64 = String(reader.result || "").split(",")[1];
           setDoubtStatus("Transcribing via saaras:v3...");
           try {
@@ -314,6 +352,7 @@ export default function ReaderPage() {
               retrieval_model?: string | null;
               retrieved_passages?: Array<{ index: number; score: number; snippet: string }>;
             }>(res);
+            if (!mountedRef.current) return;
             if (!data.ok) {
               setDoubtStatus(data.error || "Voice doubt failed.");
               return;
@@ -330,7 +369,7 @@ export default function ReaderPage() {
             });
             setDoubtStatus("Ready.");
           } catch (err) {
-            setDoubtStatus((err as Error).message);
+            if (mountedRef.current) setDoubtStatus((err as Error).message);
           }
         };
         reader.readAsDataURL(blob);
@@ -345,7 +384,7 @@ export default function ReaderPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (document.querySelector("dialog[open]")) return;
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName;
@@ -370,13 +409,14 @@ export default function ReaderPage() {
       } else if (e.key.toLowerCase() === "l") {
         playChunkAt(chunkIdx + 1);
       } else if (e.key.toLowerCase() === "m") {
+        if (dictating) return;
         setTab("doubt");
         toggleMic();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chunkIdx, lastTarget, playChunkAt, toggleMic]);
+  }, [chunkIdx, dictating, lastTarget, playChunkAt, toggleMic]);
 
   const handleUpload = async (file?: File | null) => {
     if (!file) return;
@@ -482,6 +522,7 @@ export default function ReaderPage() {
     text?: string;
     sourceLang?: string;
     targetLang?: string;
+    speaker?: string | null;
     style?: string;
     safe?: boolean;
   }) => {
@@ -504,7 +545,7 @@ export default function ReaderPage() {
           text: bodyText,
           source_lang: override?.sourceLang ?? sourceLang,
           target_lang: override?.targetLang ?? targetLang,
-          speaker: speaker || null,
+          speaker: override && "speaker" in override ? override.speaker : (speaker || null),
           pace,
           loudness,
           translate,
@@ -515,8 +556,6 @@ export default function ReaderPage() {
       });
       const data = await parseJsonSafe<NarrateResponse>(res);
       if (!data.ok || !data.audio_base64) {
-        if (masterUrl) URL.revokeObjectURL(masterUrl);
-        chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
         setNarration(null);
         setMasterUrl(null);
         setChunks([]);
@@ -525,8 +564,6 @@ export default function ReaderPage() {
         setStatus("");
         return;
       }
-      if (masterUrl) URL.revokeObjectURL(masterUrl);
-      chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
       const nextMaster = b64ToBlobUrl(data.audio_base64, data.mime_type || "audio/wav");
       const nextChunks = (data.chunks || []).map((c) => ({
         ...c,
@@ -539,8 +576,6 @@ export default function ReaderPage() {
       setLastTarget("master");
       setStatus(`Ready in ${data.total_ms} ms`);
     } catch (err) {
-      if (masterUrl) URL.revokeObjectURL(masterUrl);
-      chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
       setNarration(null);
       setMasterUrl(null);
       setChunks([]);
@@ -553,11 +588,13 @@ export default function ReaderPage() {
   };
 
   const askDoubt = async () => {
+    if (doubtLoading) return;
     const q = doubtInput.trim();
     if (!q || !text.trim()) {
       setDoubtStatus("Add chapter text and a question first.");
       return;
     }
+    setDoubtLoading(true);
     setDoubtStatus("Answering via sarvam-105b-conversations...");
     try {
       const res = await fetch("/api/doubt", {
@@ -598,6 +635,8 @@ export default function ReaderPage() {
       setDoubtStatus("Ready.");
     } catch (err) {
       setDoubtStatus((err as Error).message);
+    } finally {
+      setDoubtLoading(false);
     }
   };
 
@@ -761,9 +800,11 @@ export default function ReaderPage() {
       };
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (!mountedRef.current) return;
         const blob = new Blob(dictateChunksRef.current, { type: actualMime });
         const reader = new FileReader();
         reader.onloadend = async () => {
+          if (!mountedRef.current) return;
           const b64 = String(reader.result || "").split(",")[1];
           setStatus("Cleaning speech via dictate-v1...");
           try {
@@ -784,6 +825,7 @@ export default function ReaderPage() {
               transcript?: string;
               corrections?: Array<unknown>;
             }>(res);
+            if (!mountedRef.current) return;
             if (!data.ok) {
               setStatus(data.error || "Dictate failed.");
               return;
@@ -803,7 +845,7 @@ export default function ReaderPage() {
               setStatus("Dictated via dictate-v1.");
             }
           } catch (err) {
-            setStatus((err as Error).message);
+            if (mountedRef.current) setStatus((err as Error).message);
           }
         };
         reader.readAsDataURL(blob);
@@ -843,7 +885,8 @@ export default function ReaderPage() {
     try {
       await navigator.clipboard.writeText(md);
       setCopiedReport(true);
-      setTimeout(() => setCopiedReport(false), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedReport(false), 1800);
     } catch {
       setStatus("Clipboard copy unavailable.");
     }
@@ -854,6 +897,27 @@ export default function ReaderPage() {
   const rawClipped = narration?.clipping?.raw_clipped_samples ?? narration?.clipping?.clipped_samples ?? 0;
   const postClipped = narration?.clipping?.clipped_samples ?? 0;
 
+  const selectSample = (s: (typeof SAMPLES)[number], opts?: { forceSafe?: boolean }) => {
+    setText(s.text);
+    setSourceLang(s.lang);
+    setTargetLang(s.targetLang);
+    setStyle(s.style);
+    setVoiceQuery("");
+    setActiveSample(s.label);
+    if (opts?.forceSafe) setSafeMode(true);
+    setPrismNote(null);
+    setRefineNote(null);
+    setError("");
+    setNarration(null);
+    setMasterUrl(null);
+    setChunks([]);
+    setChunkIdx(0);
+    setStudyAid(null);
+    setDoubtAnswer(null);
+    setStatus("");
+    setTab("listen");
+  };
+
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
       <motion.div
@@ -863,7 +927,7 @@ export default function ReaderPage() {
       >
         <IndianFlourish className="mb-2 h-6 w-36 text-[#2b3158]/60 [body.high-contrast_&]:text-[#facc15] [body.high-contrast_&]:opacity-100" />
         <h1 className="font-serif-display m-0 text-[clamp(2rem,4vw,3rem)] font-normal leading-[1.08] tracking-[-0.025em] text-[var(--ink)]">
-          Make Sarvam <span className="font-mono-code text-[0.82em] text-[var(--indigo)]">bulbul:v4-pro</span> production-safe
+          Make Sarvam <span className="font-mono-code text-[0.82em] text-[var(--indigo)] whitespace-nowrap">bulbul:v4-pro</span> production-safe
         </h1>
         <p className="mt-2.5 max-w-2xl text-[0.95rem] text-[var(--muted)]">
           Rust reliability SDK, language-aware Indic normalizer, AIMD concurrency limiter, and BS.1770-4 DSP stitcher — demonstrated live inside DrishtiBook below.
@@ -878,18 +942,7 @@ export default function ReaderPage() {
           </Link>
           <button
             type="button"
-            onClick={() => {
-              const s = SAMPLES[4];
-              setText(s.text);
-              setSourceLang(s.lang);
-              setTargetLang(s.targetLang);
-              setStyle(s.style);
-              setActiveSample(s.label);
-              setSafeMode(true);
-              setPrismNote(null);
-              setRefineNote(null);
-              setError("");
-            }}
+            onClick={() => selectSample(SAMPLES[4], { forceSafe: true })}
             className="btn-secondary-pill rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
           >
             Load HTML &amp; Tags Test
@@ -915,9 +968,11 @@ export default function ReaderPage() {
               return (
                 <button
                   key={id}
+                  id={`reader-tab-${id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls={`reader-panel-${id}`}
                   onClick={() => setTab(id)}
                   className={`relative rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
                     active
@@ -1005,14 +1060,15 @@ export default function ReaderPage() {
           )}
         </div>
 
-        <AnimatePresence mode="wait">
           {tab === "listen" && (
             <motion.div
               key="listen"
+              id="reader-panel-listen"
+              role="tabpanel"
+              aria-labelledby="reader-tab-listen"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
+              transition={{ duration: 0.16 }}
               className="grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr]"
             >
               {/* Left input column */}
@@ -1025,27 +1081,7 @@ export default function ReaderPage() {
                         key={s.label}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => {
-                          if (masterUrl) URL.revokeObjectURL(masterUrl);
-                          chunks.forEach((c) => c.url && URL.revokeObjectURL(c.url));
-                          if (doubtAnswer?.url) URL.revokeObjectURL(doubtAnswer.url);
-                          setText(s.text);
-                          setSourceLang(s.lang);
-                          setTargetLang(s.targetLang);
-                          setStyle(s.style);
-                          setVoiceQuery("");
-                          setActiveSample(s.label);
-                          setPrismNote(null);
-                          setRefineNote(null);
-                          setError("");
-                          setNarration(null);
-                          setMasterUrl(null);
-                          setChunks([]);
-                          setChunkIdx(0);
-                          setStudyAid(null);
-                          setDoubtAnswer(null);
-                          setStatus("");
-                        }}
+                        onClick={() => selectSample(s)}
                         className={`rounded-full px-3 py-1 text-xs font-medium border cursor-pointer transition-colors ${
                           active
                             ? "bg-[var(--indigo-soft)] border-[var(--indigo-line)] text-[var(--indigo)]"
@@ -1078,6 +1114,7 @@ export default function ReaderPage() {
                     id="chapter-editor"
                     rows={7}
                     value={text}
+                    aria-invalid={charCount > MAX_CHARS}
                     onChange={(e) => {
                       setText(e.target.value);
                       setActiveSample("");
@@ -1109,7 +1146,11 @@ export default function ReaderPage() {
                     >
                       {(languages.length
                         ? languages
-                        : [{ code: "hi-IN", name: "Hindi", native: "हिन्दी", native_pro_voices: true }, { code: "en-IN", name: "English", native: "English", native_pro_voices: true }]
+                        : [
+                            { code: "hi-IN", name: "Hindi", native: "हिन्दी", native_pro_voices: true },
+                            { code: "en-IN", name: "English", native: "English", native_pro_voices: true },
+                            { code: "as-IN", name: "Assamese", native: "অসমীয়া", native_pro_voices: true },
+                          ]
                       ).map((l) => (
                         <option key={l.code} value={l.code}>
                           {l.code === "en-IN" ? "English" : `${l.name} (${l.native})`}
@@ -1261,7 +1302,14 @@ export default function ReaderPage() {
                         onChange={(e) => setSourceLang(e.target.value)}
                         className="input-surface w-full rounded-lg px-2.5 py-1.5 text-xs"
                       >
-                        {(languages.length ? languages : [{ code: "en-IN", name: "English", native: "English", native_pro_voices: true }]).map((l) => (
+                        {(languages.length
+                          ? languages
+                          : [
+                              { code: "en-IN", name: "English", native: "English", native_pro_voices: true },
+                              { code: "hi-IN", name: "Hindi", native: "हिन्दी", native_pro_voices: true },
+                              { code: "as-IN", name: "Assamese", native: "অসমীয়া", native_pro_voices: true },
+                            ]
+                        ).map((l) => (
                           <option key={l.code} value={l.code}>{l.name}</option>
                         ))}
                       </select>
@@ -1358,15 +1406,12 @@ export default function ReaderPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setText(SAMPLES[0].text);
-                        setSourceLang(SAMPLES[0].lang);
-                        setTargetLang(SAMPLES[0].targetLang);
-                        setStyle(SAMPLES[0].style);
-                        setActiveSample(SAMPLES[0].label);
+                        selectSample(SAMPLES[0]);
                         narrate({
                           text: SAMPLES[0].text,
                           sourceLang: SAMPLES[0].lang,
                           targetLang: SAMPLES[0].targetLang,
+                          speaker: null,
                           style: SAMPLES[0].style,
                         });
                       }}
@@ -1533,10 +1578,13 @@ export default function ReaderPage() {
                         </span>
                         {narration.clipping && (
                           <span className="font-mono-code text-[11px] text-[var(--muted)]">
-                            {narration.clipping.lufs != null ? `${narration.clipping.lufs.toFixed(1)} LUFS` : ""}
-                            {narration.clipping.true_peak_dbtp != null ? ` · ${narration.clipping.true_peak_dbtp.toFixed(1)} dBTP` : ""}
-                            {` · clipped ${postClipped}`}
-                            {rawClipped > 0 && rawClipped !== postClipped ? ` (raw ${rawClipped})` : ""}
+                            {[
+                              narration.clipping.lufs != null ? `${narration.clipping.lufs.toFixed(1)} LUFS` : "",
+                              narration.clipping.true_peak_dbtp != null ? `${narration.clipping.true_peak_dbtp.toFixed(1)} dBTP` : "",
+                              `clipped ${postClipped}${rawClipped > 0 && rawClipped !== postClipped ? ` (raw ${rawClipped})` : ""}`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </span>
                         )}
                       </div>
@@ -1601,10 +1649,12 @@ export default function ReaderPage() {
           {tab === "doubt" && (
             <motion.div
               key="doubt"
+              id="reader-panel-doubt"
+              role="tabpanel"
+              aria-labelledby="reader-tab-doubt"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
+              transition={{ duration: 0.16 }}
               className="mx-auto flex max-w-2xl flex-col gap-4 px-5 py-10 sm:px-8"
             >
               <div>
@@ -1616,7 +1666,11 @@ export default function ReaderPage() {
                 </p>
               </div>
               <div className="flex gap-2">
+                <label htmlFor="doubt-input" className="sr-only">
+                  Ask a question about this chapter
+                </label>
                 <input
+                  id="doubt-input"
                   type="text"
                   value={doubtInput}
                   onChange={(e) => setDoubtInput(e.target.value)}
@@ -1626,10 +1680,11 @@ export default function ReaderPage() {
                 />
                 <button
                   type="button"
+                  disabled={doubtLoading}
                   onClick={askDoubt}
-                  className="btn-primary-pill rounded-full px-5 py-2.5 text-sm font-medium cursor-pointer"
+                  className="btn-primary-pill rounded-full px-5 py-2.5 text-sm font-medium cursor-pointer disabled:opacity-55"
                 >
-                  Ask
+                  {doubtLoading ? "Asking..." : "Ask"}
                 </button>
               </div>
               <div className="flex items-center gap-3">
@@ -1650,7 +1705,11 @@ export default function ReaderPage() {
                   )}
                   <span>{recording ? "Stop & Ask" : "Speak Doubt (M)"}</span>
                 </button>
-                {doubtStatus && <span className="text-xs text-[var(--muted)]">{doubtStatus}</span>}
+                {doubtStatus && (
+                  <span role="status" aria-live="polite" className="text-xs text-[var(--muted)]">
+                    {doubtStatus}
+                  </span>
+                )}
               </div>
               {doubtAnswer && (
                 <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-prose)] p-5">
@@ -1674,10 +1733,12 @@ export default function ReaderPage() {
           {tab === "notes" && (
             <motion.div
               key="notes"
+              id="reader-panel-notes"
+              role="tabpanel"
+              aria-labelledby="reader-tab-notes"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
+              transition={{ duration: 0.16 }}
               className="grid grid-cols-1 md:grid-cols-2"
             >
               <div className="border-b border-[var(--border)] p-5 sm:p-7 md:border-b-0 md:border-r">
@@ -1697,7 +1758,7 @@ export default function ReaderPage() {
                 {!studyAid ? (
                   <p className="mt-3 text-sm text-[var(--muted)]">
                     Create concise bullets and flashcards via{" "}
-                    <code className="font-mono-code text-xs text-[var(--indigo)]">sarvam-105b-conversations</code>.
+                    <code className="font-mono-code text-xs text-[var(--indigo)] whitespace-nowrap">sarvam-105b-conversations</code>.
                   </p>
                 ) : (
                   <div className="mt-4 flex flex-col gap-3">
@@ -1730,7 +1791,7 @@ export default function ReaderPage() {
                       onClick={copyReport}
                       className="btn-secondary-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
                     >
-                      {copiedReport ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedReport ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
                       <span>{copiedReport ? "Copied" : "Copy"}</span>
                     </button>
                   )}
@@ -1799,7 +1860,6 @@ export default function ReaderPage() {
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
       </motion.section>
     </div>
   );

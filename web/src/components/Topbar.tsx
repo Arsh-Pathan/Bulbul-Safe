@@ -31,6 +31,7 @@ export function Topbar() {
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 10);
@@ -40,13 +41,17 @@ export function Topbar() {
   }, []);
 
   useEffect(() => {
+    if (!menuOpen) return;
     const onClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        menuBtnRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onClick);
     document.addEventListener("keydown", onKey);
@@ -54,7 +59,7 @@ export function Topbar() {
       document.removeEventListener("mousedown", onClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [menuOpen]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -118,9 +123,12 @@ export function Topbar() {
         <div className="order-2 lg:order-3 flex items-center gap-2 shrink-0">
           <div ref={menuRef} className="relative">
             <button
+              ref={menuBtnRef}
               type="button"
               onClick={() => setMenuOpen((o) => !o)}
               aria-expanded={menuOpen}
+              aria-haspopup="true"
+              aria-controls="display-settings-menu"
               aria-label="Display settings"
               className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
             >
@@ -131,6 +139,7 @@ export function Topbar() {
             <AnimatePresence>
               {menuOpen && (
                 <motion.div
+                  id="display-settings-menu"
                   initial={{ opacity: 0, y: 6, scale: 0.98 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 4, scale: 0.98 }}
@@ -198,7 +207,7 @@ export function Topbar() {
           <button
             type="button"
             onClick={openKeyModal}
-            aria-label={apiKey ? "Manage session API key" : envHasKey ? "API key ready" : "Set Sarvam API key"}
+            aria-label={apiKey ? "Session key" : envHasKey ? "Key ready" : "API Key"}
             className="btn-primary-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
           >
             <span

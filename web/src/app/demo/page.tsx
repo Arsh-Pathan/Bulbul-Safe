@@ -21,10 +21,12 @@ const CHAPTERS = [
 export default function DemoPage() {
   const [active, setActive] = useState(0);
   const [autoPlay, setAutoPlay] = useState(false);
+  const [seekNonce, setSeekNonce] = useState(0);
 
   const seek = (sec: number) => {
     setActive(sec);
     setAutoPlay(true);
+    setSeekNonce((n) => n + 1);
   };
 
   const embedSrc = `https://www.youtube-nocookie.com/embed/${YOUTUBE_ID}?rel=0&start=${active}${autoPlay ? "&autoplay=1" : ""}`;
@@ -42,7 +44,7 @@ export default function DemoPage() {
           Raw vs guarded, side by side
         </h1>
         <p className="mt-2 max-w-lg text-sm text-[var(--muted)]">
-          97-second 1080p walkthrough with real <code className="font-mono-code text-xs text-[var(--indigo)]">bulbul:v4-pro</code> audio.
+          97-second 1080p walkthrough with real <code className="font-mono-code text-xs text-[var(--indigo)] whitespace-nowrap">bulbul:v4-pro</code> audio.
         </p>
       </motion.div>
 
@@ -54,9 +56,10 @@ export default function DemoPage() {
       >
         <div className="relative z-0 overflow-hidden rounded-3xl border border-[#26293d] bg-[#0d0f18] shadow-xl">
           <iframe
-            key={`${active}-${autoPlay}`}
+            key={`${active}-${autoPlay}-${seekNonce}`}
             src={embedSrc}
             title="Bulbul Safe 97-second walkthrough with live bulbul:v4-pro audio"
+            referrerPolicy="strict-origin-when-cross-origin"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
             allowFullScreen
             className="block aspect-video w-full border-0 bg-[#0d0f18]"
@@ -72,6 +75,7 @@ export default function DemoPage() {
                 <button
                   key={c.time}
                   type="button"
+                  aria-pressed={isAct}
                   onClick={() => seek(c.time)}
                   className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
                     isAct
@@ -132,7 +136,7 @@ export default function DemoPage() {
               <strong className="text-[var(--ink)]">0:00 — Why raw TTS breaks:</strong> HTML/SSML markup read aloud, unknown bracket cues spoken literally, hard PCM clipping on <code>&lt;shout&gt;</code>, and the 4 in-flight cap.
             </p>
             <p className="m-0">
-              <strong className="text-[var(--ink)]">0:18 — Textbook A/B:</strong> Same input <code>&lt;b&gt;Exam Tip:&lt;/b&gt; Water boils at 100&deg;C. [YAWN]</code> on <code>aparna_en_companion</code>. Raw: 13.79s (prefix <code>20261225_63e73175</code>); guarded: 3.89s (prefix <code>20261225_adaefd29</code>, 0 clipped).
+              <strong className="text-[var(--ink)]">0:18 — Textbook A/B:</strong> Same input <code>&lt;b&gt;Exam Tip:&lt;/b&gt; Water boils at 100&amp;deg;C. [YAWN]</code> on <code>aparna_en_companion</code>. Raw: 13.79s (prefix <code>20261225_63e73175</code>); guarded: 3.89s (prefix <code>20261225_adaefd29</code>, 0 clipped).
             </p>
             <p className="m-0">
               <strong className="text-[var(--ink)]">0:45 — Inside bulbul-safe:</strong> Sanitizer, Indic normalizer, Unicode chunker, AIMD limiter (max 4), 224-voice catalog, Assamese routing via <code>bn-IN</code>.

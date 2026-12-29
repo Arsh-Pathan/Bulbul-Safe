@@ -16,14 +16,18 @@ use bulbul_safe::{
     BulbulSafeClient, ChunkOptions, SanitizeOptions, SpeakOptions, chunk_text, sanitize_for_bulbul,
 };
 
-const LLM_REPLY: &str = r#"### Quick Answer
-**Check** your retry logic! &lt;angry &gt;Never ignore 429s.&lt;/angry &gt;
+const LLM_REPLY: &str = r#"### Rate-Limit Fix
+**Check** your retry logic! &lt;angry &gt;Never ignore HTTP 429s.&lt;/angry &gt;
 ```rust
-if x<b and y=1> { retry_after(); }
+let max_inflight = 4;
+if in_flight < max_inflight { dispatch(); }
 ```
-- Cap in-flight calls at 4. [YAWN]
-- In `bulbul:v4-pro`, `if x<b and y=1> ok` is valid math, not HTML.
-- Keep spoken turns concise so users hear the fix right away. [CHUCKLE]"#;
+| Status | Action |
+| --- | --- |
+| 429 | Honor Retry-After |
+| 503 | Open circuit breaker |
+- Keep `if x<4 and y=1>` intact and never read `<shout>` from docs. [YAWN]
+- Spoken replies stay crisp so IVR callers hear the fix right away. [CHUCKLE]"#;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

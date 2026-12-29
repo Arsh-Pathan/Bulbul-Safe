@@ -45,6 +45,8 @@ pub enum BulbulError {
     CircuitOpen { retry_after_ms: u64 },
     #[error("empty audio payload returned by API")]
     EmptyAudio,
+    #[error("input produced {actual} chunks (max allowed: {limit})")]
+    ChunkLimitExceeded { actual: usize, limit: usize },
     #[error("HTTP {status}: {message}")]
     Api { status: u16, message: String },
     #[error("network error: {0}")]
@@ -102,6 +104,17 @@ impl ModelSpec {
                 routes_assamese_via_bn: true,
             },
         }
+    }
+
+    /// Resolve effective chunk ceiling: uses model-specific recommended size when caller
+    /// leaves `requested_max_chars` at the default `440`, clamped below the hard API limit.
+    pub fn effective_chunk_chars(&self, requested_max_chars: usize) -> usize {
+        let base = if requested_max_chars == 440 {
+            self.recommended_chunk_chars
+        } else {
+            requested_max_chars
+        };
+        base.min(self.api_char_limit.saturating_sub(15))
     }
 }
 
@@ -200,6 +213,8 @@ pub struct SpeakOptions {
     /// Optional pass-through for Sarvam's server-side `enable_preprocessing` flag.
     pub enable_preprocessing: Option<bool>,
     pub max_chars: usize,
+    /// Optional hard cap on synthesized chunk count (enforced after sanitization & expansion).
+    pub max_chunks: Option<usize>,
     pub sanitize: SanitizeOptions,
     pub carry_emotion: bool,
     /// Use edge-silence trimming + zero-crossing / Hann crossfade stitching for WAVs.
@@ -229,6 +244,7 @@ impl Default for SpeakOptions {
             pause_override_sec: None,
             enable_preprocessing: None,
             max_chars: 440,
+            max_chunks: None,
             sanitize: SanitizeOptions::default(),
             carry_emotion: true,
             use_crossfade: true,
@@ -1160,7 +1176,7 @@ impl BulbulSafeClient {
         }
 
         let spec = ModelSpec::for_model(&opts.model);
-        let chunk_max = opts.max_chars.min(spec.api_char_limit.saturating_sub(15));
+        let chunk_max = spec.effective_chunk_chars(opts.max_chars);
         let chunks = chunk_text(
             &sanitized.text,
             &ChunkOptions {
@@ -1170,6 +1186,14 @@ impl BulbulSafeClient {
         );
         if chunks.is_empty() {
             return Err(BulbulError::EmptyText);
+        }
+        if let Some(limit) = opts.max_chunks
+            && chunks.len() > limit
+        {
+            return Err(BulbulError::ChunkLimitExceeded {
+                actual: chunks.len(),
+                limit,
+            });
         }
 
         let mut chunk_opts = opts.clone();

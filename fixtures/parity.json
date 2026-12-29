@@ -80,6 +80,12 @@
       "input": "தமிழ் &amp; 100°C, விலை ₹500.",
       "must_contain": ["தமிழ் & 100°C", "₹500"],
       "must_not_contain": [" and ", "rupees", "Celsius"]
+    },
+    {
+      "id": "html5_lsqb_and_markdown_tag_reconstitution_blocked",
+      "input": "Hi &lsqb;LAUGH&rsqb; &lt;an**gry**&gt;bad&lt;/an**gry**&gt; &#91;LA**UGH**&#93; <scr**ipt**>alert(1)</scr**ipt**> ok.",
+      "must_contain": ["Hi", "ok."],
+      "must_not_contain": ["[LAUGH]", "<angry>", "<script>", "alert(1)"]
     }
   ],
   "chunk_cases": [
@@ -95,6 +101,12 @@
       "max_chars": 440,
       "min_chunks": 1,
       "max_chunks": 1
+    },
+    {
+      "id": "closing_emotion_tag_sentence_split",
+      "text": "<happy>First sentence.</happy> Second sentence here that pushes past sixty characters cleanly.",
+      "max_chars": 70,
+      "min_chunks": 2
     }
   ],
   "wer_cases": [
@@ -109,6 +121,59 @@
       "hypothesis": "वर्ष 2026 में ₹500",
       "expected_wer": 0.0,
       "expected_cer": 0.0
+    }
+  ],
+  "refine_cases": [
+    {
+      "id": "hyphenated_date_and_range_ok",
+      "mode": "spoken",
+      "original": "Submit form on 14-08-2026 for items 10-20.",
+      "candidate": "Submit form on 14/08/2026 for items 10 to 20.",
+      "expected_violations": []
+    },
+    {
+      "id": "alias_and_paren_injection_blocked",
+      "mode": "spoken",
+      "original": "At sea level, pure water boils cleanly at 100 degrees Celsius in a lab flask.",
+      "candidate": "At sea level, pure water boils <furious>cleanly</furious> at 100 degrees (whispering) Celsius in a lab flask.",
+      "expected_violations": ["injected_control_tag", "injected_control_tag", "injected_control_tag"]
+    },
+    {
+      "id": "lsqb_and_preamble_blocked",
+      "mode": "spoken",
+      "original": "Your monthly electricity bill no. 14 for Rs. 500 was paid on time at the counter today.",
+      "candidate": "Sure, here is the text: Your monthly electricity bill number 14 for Rs. 500 was paid on time &lsqb;LAUGH&rsqb; at the counter today.",
+      "expected_violations": ["conversational_preamble", "injected_control_tag"]
+    },
+    {
+      "id": "indic_digits_preserved",
+      "mode": "clean-ocr",
+      "original": "यह अध्याय 2026 की परीक्षा के लिए महत्वपूर्ण है और इसमें 12 प्रश्न हैं।",
+      "candidate": "यह अध्याय २०२६ की परीक्षा के लिए महत्वपूर्ण है और इसमें १२ प्रश्न हैं।",
+      "expected_violations": []
+    }
+  ],
+  "repetition_cases": [
+    {
+      "id": "clean_matches_reference",
+      "reference": "train number 12951 rajdhani express is arriving on platform four",
+      "hypothesis": "train number 12951 rajdhani express is arriving on platform four",
+      "expected_flags": []
+    },
+    {
+      "id": "irctc_three_gram_loop_and_inflation",
+      "reference": "train number 12951 rajdhani express is arriving on platform four",
+      "hypothesis": "train number 12951 rajdhani express is arriving on is arriving on is arriving on platform four",
+      "expected_flags": [
+        "3-gram loop (3x): \"is arriving on\"",
+        "word inflation (16 hyp vs 10 ref)"
+      ]
+    },
+    {
+      "id": "short_indic_digit_clean",
+      "reference": "वर्ष २०२६ में ₹५००",
+      "hypothesis": "वर्ष 2026 में ₹500",
+      "expected_flags": []
     }
   ]
 }

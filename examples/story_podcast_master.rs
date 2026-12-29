@@ -18,9 +18,10 @@ use bulbul_safe::{
 };
 use std::f64::consts::PI;
 
-const STORY: &str = "<whisper>जुलाई की उस रात कोंकण रेलवे की खिड़की पर बारिश की बूँदें बज रही थीं। \
-दादाजी ने धीरे से अपना पुराना पीतल का रेडियो खोला।</whisper>\n\n\
-<excited>अचानक बाहर बिजली चमकी और पूरी वादी रोशन हो गई!</excited> [CHUCKLE]";
+const STORY: &str = "<whisper>सुबह के पाँच बजे दशाश्वमेध घाट पर कोहरा धीरे-धीरे गंगा की लहरों से उठ रहा था। \
+दूर मंदिर की घंटियाँ और नाव के चप्पुओं की आहट पुराने शहर को जगा रही थीं। \
+किनारे पर खड़ी हर नाव मानो रात के किसी शांत रहस्य को सँजोए हुए थी।</whisper>\n\n\
+<excited>तभी क्षितिज पर सूरज की पहली किरण फूट पड़ी और पूरा घाट सोने की तरह चमक उठा!</excited> [CHUCKLE]";
 
 fn make_sine_wav(freq_hz: f64, phase_shift: f64, amp: f64, sr: u32, secs: f64) -> Vec<u8> {
     let n = (sr as f64 * secs) as usize;
@@ -90,6 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 STORY,
                 &SpeakOptions {
                     language_code: "hi-IN".into(),
+                    speaker: Some("roopa_hi_narration".into()),
                     target_lufs: Some(-16.0),
                     use_crossfade: true,
                     ..Default::default()

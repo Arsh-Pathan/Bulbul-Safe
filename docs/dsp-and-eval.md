@@ -6,7 +6,7 @@ Pure-Rust acoustic processing (`src/dsp.rs`, `src/wav.rs`) and automated regress
 
 Before stitching or analyzing audio, `bulbul-safe` enforces:
 - `wFormatTag == 1` (uncompressed linear PCM)
-- `sample_rate > 0` and `num_channels > 0`
+- `4000 <= sample_rate <= 384000` and `1 <= num_channels <= 8`
 - `bits_per_sample == 16` checked across every chunk (including single-chunk inputs)
 - Even PCM byte length (rejects truncated odd-byte payloads)
 - Checked 32-bit length math for RIFF/data headers
@@ -30,9 +30,9 @@ Standard sample-peak checks miss intersample peaks produced by DAC reconstructio
 
 When `use_crossfade: true` (the default):
 1. Excess leading/trailing silence below `-52 dBFS` is trimmed while preserving short natural margins.
-2. Splice points snap to the nearest zero-crossing to avoid DC step clicks.
+2. Splice points snap to the nearest upward zero-crossing to avoid DC step clicks.
 3. With default `pause_override_sec: None` (`pause_sec: 0.0`), punctuation-aware silence gaps (`Clause`: 120 ms, `Sentence`: 260 ms, `Paragraph`: 500 ms) are inserted with 5 ms Hann fade-out/fade-in edges.
-4. When `pause_override_sec: Some(0.0)` (or `--pause-sec 0` on the CLI) is passed, adjacent chunks overlap directly with a `15 ms` raised-cosine Hann crossfade (`w(n) = 0.5 * (1 - cos(2*pi*n / (N - 1)))`).
+4. When `pause_override_sec: Some(0.0)` (or `--pause-sec 0` on the CLI) is passed, adjacent chunks overlap directly with a `15 ms` half-Hann crossfade (`w(k) = 0.5 * (1 + cos(pi * k / (N - 1)))`).
 
 ## 5. Loudness Normalization & TPDF Dither
 

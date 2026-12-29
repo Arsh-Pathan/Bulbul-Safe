@@ -19,10 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bulbul_safe import BulbulSafeClient, SpeakOptions, sanitize_for_bulbul  # noqa: E402
 
 ALERTS = [
-    ("UPI Credit", "<b>Alert:</b> Dr. Rao sent ₹1,25,000.50 on 14/08/2026 via https://upi.example.com/tx?id=99."),
-    ("OTP SMS", "Your OTP is 482910. Do NOT share it. [SIGH] Support: help@bank.in"),
-    ("RS232 & Date", "Save 12.5% on Rs. 19,000! Invalid date 31/02/2026 and RS232 stay untouched."),
-    ("Assamese", "সন্ধিয়া ব্ৰহ্মপুত্ৰৰ পাৰত ৰঙা বেলিটো লাহে লাহে ডুবিবলৈ ধৰে।"),
+    ("UPI & IFSC Credit", "en-IN", "<b>SBI Credit:</b> Dr. Deshmukh received ₹1,25,000.50 on 14/08/2026 (IFSC: SBIN0001234) via https://upi.sbi.co.in/tx?id=99."),
+    ("Hindi UPI Cashback", "hi-IN", "<b>UPI अलर्ट:</b> ₹18,500 का भुगतान सफल हुआ और 5% कैशबैक मिला। [YAWN] सहायता: https://npci.org.in/help"),
+    ("Tamil Metro Pass", "ta-IN", "<b>மெட்ரோ அறிவிப்பு:</b> வெப்பநிலை 35°C, மாதாந்திர பாஸ் விலை ₹1,200. [YAWN]"),
+    ("Assamese Ferry Alert", "as-IN", "নমস্কাৰ! গুৱাহাটীৰ ব্ৰহ্মপুত্ৰ ঘাটত ফেৰী সেৱা পুৱা ৭ বজাৰ পৰা নিয়মীয়াকৈ চলিব।"),
 ]
 
 
@@ -30,13 +30,12 @@ async def main() -> None:
     live = "--live" in sys.argv
     print("bulbul-safe (Python stdlib) · UPI & Regional Alert Batch\n")
 
-    cleaned_first = ""
-    for idx, (label, raw) in enumerate(ALERTS, 1):
-        lang = "as-IN" if label == "Assamese" else "en-IN"
+    first_raw = ""
+    for idx, (label, lang, raw) in enumerate(ALERTS, 1):
         out = sanitize_for_bulbul(raw, language_code=lang)
         if idx == 1:
-            cleaned_first = raw
-        print(f"[{idx}] {label}")
+            first_raw = raw
+        print(f"[{idx}] {label} ({lang})")
         print(f"  RAW:   {raw}")
         print(f"  SAFE:  {out.text}")
         if out.repairs:
@@ -45,7 +44,7 @@ async def main() -> None:
 
     mock = BulbulSafeClient("offline-dry-run")
     payload, guards = mock.prepare_request(
-        ALERTS[3][1],
+        ALERTS[3][2],
         SpeakOptions(language_code="as-IN", loudness=2.5, output_audio_codec="opus", speech_sample_rate=22050),
     )
     print("Pre-flight guard preview (Assamese + loudness=2.5 + OPUS 22050 Hz):")
@@ -59,8 +58,8 @@ async def main() -> None:
     if live:
         with BulbulSafeClient() as client:
             res = await client.speak(
-                cleaned_first,
-                SpeakOptions(language_code="en-IN", target_lufs=-16.0, use_crossfade=True),
+                first_raw,
+                SpeakOptions(language_code="en-IN", speaker="shubh_en_numbers", target_lufs=-16.0, use_crossfade=True),
             )
             out_path = Path("py_upi_alert.wav")
             out_path.write_bytes(res.audio)

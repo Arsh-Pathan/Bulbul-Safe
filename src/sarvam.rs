@@ -286,9 +286,13 @@ impl SarvamCompanionClient {
             if trimmed.is_empty() {
                 continue;
             }
-            let chunks = split_translate_chunks(trimmed, max_chunk_chars);
-            let mut para_out = Vec::new();
-            for chunk in chunks {
+            let chunks = if trimmed.chars().count() <= max_chunk_chars {
+                vec![(trimmed.to_string(), false)]
+            } else {
+                split_translate_chunks(trimmed, max_chunk_chars)
+            };
+            let mut para_out: Vec<(String, bool)> = Vec::new();
+            for (chunk, ends_para) in chunks {
                 // Mask valid Bulbul emotion/sound tags so translation never mutates prosody cues.
                 let mut masks: Vec<String> = Vec::new();
                 let masked = mask_bulbul_tags(&chunk, &mut masks);
@@ -313,9 +317,16 @@ impl SarvamCompanionClient {
                     }
                     Err(e) => return Err(e),
                 };
-                para_out.push(unmask_bulbul_tags(&translated, &masks));
+                para_out.push((unmask_bulbul_tags(&translated, &masks), ends_para));
             }
-            translated_parts.push(para_out.join(" "));
+            let mut joined = String::new();
+            for (idx, (part, ends_para)) in para_out.iter().enumerate() {
+                joined.push_str(part);
+                if idx + 1 < para_out.len() {
+                    joined.push_str(if *ends_para { "\n\n" } else { " " });
+                }
+            }
+            translated_parts.push(joined);
         }
         Ok(translated_parts.join("\n\n"))
     }
@@ -466,16 +477,51 @@ impl SarvamCompanionClient {
                 if violations.is_empty() {
                     let final_san =
                         crate::sanitizer::sanitize_for_bulbul(&candidate, sanitize_opts);
-                    crate::refiner::RefineResult {
-                        refined_chars: final_san.char_count,
-                        text: final_san.text,
-                        used_llm: true,
-                        model: "sarvam-105b-conversations",
-                        mode: opts.mode.as_str().to_string(),
-                        fallback_reason: None,
-                        violations,
-                        original_chars,
-                        latency_ms: started.elapsed().as_millis() as u64,
+                    let mut post_violations: Vec<crate::refiner::RefinementViolation> =
+                        crate::refiner::verify_refinement(
+                            &fallback_san.text,
+                            &final_san.text,
+                            &crate::refiner::RefineOptions {
+                                strict_numbers: false,
+                                ..opts.clone()
+                            },
+                        )
+                        .into_iter()
+                        .filter(|v| v.rule_id != "length_ratio_out_of_bounds")
+                        .collect();
+                    if !final_san.has_speakable_text && fallback_san.has_speakable_text {
+                        post_violations.push(crate::refiner::RefinementViolation {
+                            rule_id: "empty_output".to_string(),
+                            detail: "sanitized LLM output has no speakable text".to_string(),
+                        });
+                    }
+                    if post_violations.is_empty() {
+                        crate::refiner::RefineResult {
+                            refined_chars: final_san.char_count,
+                            text: final_san.text,
+                            used_llm: true,
+                            model: "sarvam-105b-conversations",
+                            mode: opts.mode.as_str().to_string(),
+                            fallback_reason: None,
+                            violations: post_violations,
+                            original_chars,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                        }
+                    } else {
+                        crate::refiner::RefineResult {
+                            refined_chars: fallback_san.char_count,
+                            text: fallback_san.text,
+                            used_llm: false,
+                            model: "sarvam-105b-conversations",
+                            mode: opts.mode.as_str().to_string(),
+                            fallback_reason: Some(format!(
+                                "post-sanitize guardrail rejected candidate ({} violation(s))",
+                                post_violations.len()
+                            )),
+                            violations: post_violations,
+                            original_chars,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                        }
                     }
                 } else {
                     crate::refiner::RefineResult {
@@ -1112,9 +1158,10 @@ fn unmask_bulbul_tags(input: &str, masks: &[String]) -> String {
     .into_owned()
 }
 
-fn split_translate_chunks(trimmed: &str, max_chunk_chars: usize) -> Vec<String> {
+fn split_translate_chunks(trimmed: &str, max_chunk_chars: usize) -> Vec<(String, bool)> {
     let mut slice_buf = String::new();
     let mut chunks = Vec::new();
+    let mut prev_was_para = false;
     for sentence in crate::chunker::chunk_text(
         trimmed,
         &crate::chunker::ChunkOptions {
@@ -1122,18 +1169,20 @@ fn split_translate_chunks(trimmed: &str, max_chunk_chars: usize) -> Vec<String> 
             carry_emotion: false,
         },
     ) {
-        if slice_buf.chars().count() + 1 + sentence.text.chars().count() > max_chunk_chars
+        let sep = if prev_was_para { "\n\n" } else { " " };
+        if slice_buf.chars().count() + sep.len() + sentence.text.chars().count() > max_chunk_chars
             && !slice_buf.is_empty()
         {
-            chunks.push(std::mem::take(&mut slice_buf));
+            chunks.push((std::mem::take(&mut slice_buf), prev_was_para));
         }
         if !slice_buf.is_empty() {
-            slice_buf.push(' ');
+            slice_buf.push_str(sep);
         }
         slice_buf.push_str(&sentence.text);
+        prev_was_para = sentence.boundary == crate::chunker::BoundaryKind::Paragraph;
     }
     if !slice_buf.is_empty() {
-        chunks.push(slice_buf);
+        chunks.push((slice_buf, false));
     }
     chunks
 }
