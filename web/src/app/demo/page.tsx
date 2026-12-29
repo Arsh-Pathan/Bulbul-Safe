@@ -1,35 +1,42 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, Download, ExternalLink } from "lucide-react";
+import { ArrowRight, Download } from "lucide-react";
 import { IndianFlourish } from "@/components/Icons";
 
-const YOUTUBE_ID = "OGd7jzOX5xQ";
-const YOUTUBE_URL = `https://youtu.be/${YOUTUBE_ID}`;
+const VIDEO_SRC = "/bulbul-safe-demo.mp4";
 const VIDEO_URL =
   "https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4";
 
 const CHAPTERS = [
   { time: 0, label: "0:00", title: "Why raw TTS breaks" },
   { time: 18, label: "0:18", title: "13.79s vs 3.89s A/B" },
-  { time: 45, label: "0:45", title: "Inside bulbul-safe" },
-  { time: 70, label: "1:10", title: "DrishtiBook app" },
+  { time: 40, label: "0:40", title: "Inside bulbul-safe" },
+  { time: 58, label: "0:58", title: "DrishtiBook & Demos" },
 ];
 
 export default function DemoPage() {
   const [active, setActive] = useState(0);
-  const [autoPlay, setAutoPlay] = useState(false);
-  const [seekNonce, setSeekNonce] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const seek = (sec: number) => {
     setActive(sec);
-    setAutoPlay(true);
-    setSeekNonce((n) => n + 1);
+    const el = videoRef.current;
+    if (!el) return;
+    el.currentTime = sec;
+    el.play().catch(() => {});
   };
 
-  const embedSrc = `https://www.youtube-nocookie.com/embed/${YOUTUBE_ID}?rel=0&start=${active}${autoPlay ? "&autoplay=1" : ""}`;
+  const handleTimeUpdate = () => {
+    const t = videoRef.current?.currentTime ?? 0;
+    let current = CHAPTERS[0].time;
+    for (const c of CHAPTERS) {
+      if (t >= c.time) current = c.time;
+    }
+    setActive((prev) => (prev === current ? prev : current));
+  };
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
@@ -44,7 +51,7 @@ export default function DemoPage() {
           Raw vs guarded, side by side
         </h1>
         <p className="mt-2 max-w-lg text-sm text-[var(--muted)]">
-          97-second 1080p walkthrough with real <code className="font-mono-code text-xs text-[var(--indigo)] whitespace-nowrap">bulbul:v4-pro</code> audio.
+          105-second 1080p walkthrough with real <code className="font-mono-code text-xs text-[var(--indigo)] whitespace-nowrap">bulbul:v4-pro</code> audio.
         </p>
       </motion.div>
 
@@ -55,14 +62,15 @@ export default function DemoPage() {
         className="mt-8 flex flex-col gap-5"
       >
         <div className="relative z-0 overflow-hidden rounded-3xl border border-[#26293d] bg-[#0d0f18] shadow-xl">
-          <iframe
-            key={`${active}-${autoPlay}-${seekNonce}`}
-            src={embedSrc}
-            title="Bulbul Safe 97-second walkthrough with live bulbul:v4-pro audio"
-            referrerPolicy="strict-origin-when-cross-origin"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            className="block aspect-video w-full border-0 bg-[#0d0f18]"
+          <video
+            ref={videoRef}
+            src={VIDEO_SRC}
+            controls
+            playsInline
+            preload="metadata"
+            onTimeUpdate={handleTimeUpdate}
+            aria-label="Bulbul Safe 105-second walkthrough with live bulbul:v4-pro audio"
+            className="block aspect-video w-full bg-[#0d0f18]"
           />
         </div>
 
@@ -91,15 +99,6 @@ export default function DemoPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={YOUTUBE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-secondary-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium no-underline"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              Watch on YouTube
-            </a>
             <a
               href={VIDEO_URL}
               target="_blank"
@@ -139,10 +138,10 @@ export default function DemoPage() {
               <strong className="text-[var(--ink)]">0:18 — Textbook A/B:</strong> Same input <code>&lt;b&gt;Exam Tip:&lt;/b&gt; Water boils at 100&amp;deg;C. [YAWN]</code> on <code>aparna_en_companion</code>. Raw: 13.79s (prefix <code>20261225_63e73175</code>); guarded: 3.89s (prefix <code>20261225_adaefd29</code>, 0 clipped).
             </p>
             <p className="m-0">
-              <strong className="text-[var(--ink)]">0:45 — Inside bulbul-safe:</strong> Sanitizer, Indic normalizer, Unicode chunker, AIMD limiter (max 4), 224-voice catalog, Assamese routing via <code>bn-IN</code>.
+              <strong className="text-[var(--ink)]">0:40 — Inside bulbul-safe:</strong> Adaptive concurrency capped at 4, circuit breaker, Indic chunking, BS.1770-4 loudness, guarded LLM refinement, 224-voice catalog, and Assamese routing via <code>bn-IN</code>.
             </p>
             <p className="m-0">
-              <strong className="text-[var(--ink)]">1:10 — DrishtiBook demo:</strong> PDF/photo OCR via Document AI, Hinglish narration via <code>mayura:v1</code>, Q&amp;A via <code>sarvam-105b-conversations</code>, voice doubts via <code>saaras:v3</code>.
+              <strong className="text-[var(--ink)]">0:58 — DrishtiBook &amp; Demos:</strong> 8 Sarvam AI products and 10 runnable examples — live reader (<code>/</code>), interactive Raw vs Guarded workbench (<code>/demos/</code>), live sanitizer (<code>/sandbox/</code>), 11 Indian languages + English, and 81 offline tests passing.
             </p>
           </div>
         </details>

@@ -7,7 +7,13 @@ RUN echo "${DRISHTIBOOK_SHA256}  /usr/local/bin/drishtibook" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/drishtibook \
     && useradd --system --create-home --shell /usr/sbin/nologin appuser
 WORKDIR /app
+ARG DEMO_VIDEO_URL="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/bulbul-safe-demo.mp4"
+ARG DEMO_VIDEO_SHA256="835dacdcea796904e623876b346fb73eff3dc0f300ebe5c2fa8243ccd3433faa"
 COPY --chown=appuser:appuser examples/drishtibook/static /app/static
+ADD "${DEMO_VIDEO_URL}" /app/static/bulbul-safe-demo.mp4
+RUN echo "${DEMO_VIDEO_SHA256}  /app/static/bulbul-safe-demo.mp4" | sha256sum -c - \
+    && chmod 0644 /app/static/bulbul-safe-demo.mp4 \
+    && chown appuser:appuser /app/static/bulbul-safe-demo.mp4
 COPY --chown=appuser:appuser audit-evidence.json /app/audit-evidence.json
 USER appuser
 ENV PORT=3000
