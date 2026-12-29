@@ -214,15 +214,22 @@ export default function ReaderPage() {
     };
   }, []);
 
+  const matchedTargetLang = languages.find((l) => l.code === targetLang);
+  const trimmedVoiceQuery = voiceQuery.trim();
+  const effectiveVoiceLang = trimmedVoiceQuery
+    ? ""
+    : !matchedTargetLang || matchedTargetLang.native_pro_voices
+      ? targetLang
+      : "";
+
   const loadVoices = useCallback(
-    async (lang: string, q: string, st: string, signal?: AbortSignal) => {
+    async (effectiveLang: string, lang: string, q: string, st: string, signal?: AbortSignal) => {
       try {
         const params = new URLSearchParams();
-        if (q.trim()) {
-          params.set("q", q.trim());
-        } else if (lang) {
-          const match = languages.find((l) => l.code === lang);
-          if (!match || match.native_pro_voices) params.set("lang", lang);
+        if (q) {
+          params.set("q", q);
+        } else if (effectiveLang) {
+          params.set("lang", effectiveLang);
         }
         const res = await fetch(`/api/voices?${params.toString()}`, { signal });
         const data = await parseJsonSafe<{
@@ -237,7 +244,7 @@ export default function ReaderPage() {
         setVoices(list);
         setVoiceCount(data.count || 0);
         const rec =
-          !q.trim() && lang === "hi-IN" && st === "hinglish" && data.recommended_hinglish_reader
+          !q && lang === "hi-IN" && st === "hinglish" && data.recommended_hinglish_reader
             ? data.recommended_hinglish_reader
             : data.recommended_reader;
         if (rec && list.some((v) => v.id === rec)) setSpeaker(rec);
@@ -247,24 +254,14 @@ export default function ReaderPage() {
         // leave current voice list
       }
     },
-    [languages]
+    []
   );
 
-  const loadedVoiceKeyRef = useRef("");
   useEffect(() => {
-    const match = languages.find((l) => l.code === targetLang);
-    const effectiveLang = voiceQuery.trim()
-      ? ""
-      : !match || match.native_pro_voices
-        ? targetLang
-        : "";
-    const fetchKey = `${effectiveLang}|${voiceQuery.trim()}|${style}`;
-    if (loadedVoiceKeyRef.current === fetchKey) return;
-    loadedVoiceKeyRef.current = fetchKey;
     const controller = new AbortController();
-    loadVoices(targetLang, voiceQuery, style, controller.signal);
+    loadVoices(effectiveVoiceLang, targetLang, trimmedVoiceQuery, style, controller.signal);
     return () => controller.abort();
-  }, [targetLang, voiceQuery, style, languages, loadVoices]);
+  }, [effectiveVoiceLang, targetLang, trimmedVoiceQuery, style, loadVoices]);
 
   useEffect(() => {
     return () => {
