@@ -43,6 +43,7 @@ export default function SandboxPage() {
   const [carryEmotion, setCarryEmotion] = useState(true);
   const [data, setData] = useState<SandboxResponse | null>(null);
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
 
   const run = useCallback(
     async (
@@ -56,6 +57,7 @@ export default function SandboxPage() {
       },
       signal?: AbortSignal
     ) => {
+      setPending(true);
       try {
         const res = await fetch("/api/sandbox", {
           method: "POST",
@@ -74,6 +76,8 @@ export default function SandboxPage() {
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setError((err as Error).message);
+      } finally {
+        if (!signal?.aborted) setPending(false);
       }
     },
     []
@@ -248,7 +252,7 @@ export default function SandboxPage() {
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[var(--ink-secondary)]">Sanitized output</span>
               <span aria-live="polite" className="font-mono-code text-[var(--muted)]">
-                {error ? "Error" : `${san?.char_count ?? 0} chars`}
+                {pending ? "Updating..." : error ? "Error" : `${san?.char_count ?? 0} chars`}
               </span>
             </div>
 

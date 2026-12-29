@@ -32,12 +32,19 @@ const REMINDERS: &[(&str, &str)] = &[
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live = std::env::args().any(|a| a == "--live");
-    let opts = SanitizeOptions::default();
+    let opts = SanitizeOptions {
+        language_code: Some("en-IN".into()),
+        ..Default::default()
+    };
+    let hi_opts = SanitizeOptions {
+        language_code: Some("hi-IN".into()),
+        ..Default::default()
+    };
 
     println!("bulbul-safe · Prescription & Elder-Care Voice Companion\n");
-    let mut first_clean = String::new();
     for (idx, (label, raw)) in REMINDERS.iter().enumerate() {
-        let cleaned = sanitize_for_bulbul(raw, &opts);
+        let active_opts = if idx == 1 { &hi_opts } else { &opts };
+        let cleaned = sanitize_for_bulbul(raw, active_opts);
         let chunks = chunk_text(
             &cleaned.text,
             &ChunkOptions {
@@ -45,9 +52,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 carry_emotion: true,
             },
         );
-        if idx == 0 {
-            first_clean = cleaned.text.clone();
-        }
         println!("[{}] {} ({} chunk(s))", idx + 1, label, chunks.len());
         println!("  RAW:   {raw}");
         println!("  SAFE:  {}", cleaned.text);
@@ -61,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client = BulbulSafeClient::from_env()?;
         let res = client
             .speak(
-                &first_clean,
+                REMINDERS[0].1,
                 &SpeakOptions {
                     language_code: "en-IN".into(),
                     pace: 0.94,

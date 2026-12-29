@@ -3,7 +3,7 @@
 [![CI](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsh-Pathan/Bulbul-Safe/actions/workflows/ci.yml)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![Python 3.9+ stdlib](https://img.shields.io/badge/python-3.9%2B%20stdlib-blue)
-![Tests](https://img.shields.io/badge/offline%20tests-68%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/offline%20tests-77%20passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
 Unofficial reliability SDK (`v0.4.1`), pure-Rust broadcast DSP stitcher, strict CLI, CI evaluation harness, and stdlib-only Python companion for Sarvam AI `bulbul:v4-pro` (and `bulbul:v4-flash`) text-to-speech.
@@ -15,6 +15,8 @@ Unofficial reliability SDK (`v0.4.1`), pure-Rust broadcast DSP stitcher, strict 
 - **Docs & 10-Probe Audit:** [`https://bulbul-safe.code-host.online/docs`](https://bulbul-safe.code-host.online/docs)
 - **DrishtiBook Reference App:** [`https://bulbul-safe.code-host.online`](https://bulbul-safe.code-host.online)
 - **Demo Video (1080p):** [`https://bulbul-safe.code-host.online/demo`](https://bulbul-safe.code-host.online/demo) · [YouTube](https://youtu.be/OGd7jzOX5xQ)
+
+[![Bulbul Safe 97s Demo — Watch on YouTube](https://img.youtube.com/vi/OGd7jzOX5xQ/maxresdefault.jpg)](https://youtu.be/OGd7jzOX5xQ)
 
 ## Judge's 60-Second Verification Checklist (No API Key Required)
 
@@ -36,7 +38,7 @@ cargo run --bin bulbul-safe -- sanitize --text "வெப்பநிலை 100�
 flowchart LR
     A["Raw Text / HTML / Markdown / PDF"] --> B["Optional Guarded LLM Refine<br/>sarvam-105b + verify_refinement"]
     B --> C["Sanitizer + Language-Aware<br/>Indic Normalizer"]
-    C --> D["Unicode Scalar Chunker<br/>440 pro / 2450 flash"]
+    C --> D["Unicode Scalar Chunker<br/>440 pro / up to 2450 flash"]
     D --> E["AIMD Limiter (<=4)<br/>+ Circuit Breaker + Routing"]
     E --> F["Pure-Rust DSP Stitcher<br/>Hann Crossfade + BS.1770-4 LUFS + 4x dBTP"]
     F --> G["WAV / Audio + QA Report"]
@@ -57,7 +59,7 @@ Live testing against `POST /text-to-speech` and `/text-to-speech/stream` (`model
 | Unknown bracket tags | `A [CHUCKLE] B [YAWN] C.` transcribes as `"A chuckle, B, I."` (`warnings: []`) | Maps known aliases (`[CHUCKLE]` -> `[LAUGH]`), removes explicit vocal cues while preserving acronyms (`[NCERT]`, `[UPI]`, `[CBSE]`) and editorial brackets (`[sic]`, `[Note]`, `[1]`) |
 | Guarded LLM refinement | Messy OCR, ambiguous `St.`/`no.`, and tables break regex-only pipelines | Optional `bulbul-safe refine` / `POST /api/refine` via `sarvam-105b-conversations` (`temperature: 0.0`) with deterministic number/tag/length/preamble guardrails and automatic fallback |
 | Hard PCM clipping | `<shout>` at `loudness=2.5` clipped `70` samples (`peak=1.0`, `warnings: []`) | Clamps `loudness <= 1.5` before synthesis, records raw peak / clipped count / 4x true-peak (`dBTP`), applies optional TPDF-dithered ceiling |
-| Unicode char ceiling | `500` Devanagari chars -> `200`; `501` chars -> `400` | Unicode scalar chunker with danda (`।`, `॥`), Urdu (`۔`), abbreviation, decimal, and tag-boundary guards (`440` pro / `2450` flash) |
+| Unicode char ceiling | `500` Devanagari chars -> `200`; `501` chars -> `400` | Unicode scalar chunker with danda (`।`, `॥`), Urdu (`۔`), abbreviation, initial, decimal, and tag-boundary guards (`440` pro / up to `2450` flash) |
 | Assamese routing | Raw `as-IN` returns `400` on `bulbul:v4-pro`; routing via `bn-IN` returns `200` | Resolves `kangkana_as_conversational` before rewriting `language_code` to `bn-IN` |
 | OPUS & stream sample rates | OPUS rejects `22050 Hz`; HTTP streaming rejects `32000 Hz` | Upgrades invalid OPUS rates to `24000 Hz` and clamps stream requests to `<= 24000 Hz` |
 
@@ -73,8 +75,9 @@ Prerequisites: Rust `1.88+` (and optional Python `3.9+` with zero external packa
 cargo test --all-targets
 cargo test --no-default-features
 cargo clippy --all-targets -- -D warnings
+cargo test --doc
 python -m unittest discover -s sdk/python -v
-# 68 tests green (45 Rust unit, 10 Rust integration, 5 CLI integration, 8 Python parity; core-only subset verified separately)
+# 77 tests green (50 Rust unit, 10 Rust integration, 5 CLI integration, 3 doc-tests, 9 Python parity; core-only subset verified separately)
 ```
 
 ### Run Live (With `SARVAM_API_KEY`)
@@ -236,8 +239,9 @@ bulbul-safe/
 ├── sdk/python/             # Stdlib-only Python SDK, examples, pyproject.toml & parity tests
 ├── fixtures/parity.json    # Shared Rust/Python sanitizer, chunker & WER/CER fixture
 ├── tests/
-│   ├── golden_suite.json   # 12 evaluation cases
-│   └── integration.rs      # 9 deterministic mock-HTTP & parity integration tests
+│   ├── golden_suite.json   # 18 evaluation cases across 12 Indian languages
+│   ├── integration.rs      # 10 deterministic mock-HTTP & parity integration tests
+│   └── cli.rs              # 5 end-to-end CLI integration tests
 ├── docs/                   # Engineering reference docs
 ├── examples/               # 8 Rust examples incl. drishtibook/ (Axum + static Next.js)
 ├── web/                    # Next.js 15 frontend exported to examples/drishtibook/static/

@@ -11,9 +11,11 @@
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::Html,
+    body::Body,
+    extract::{ConnectInfo, DefaultBodyLimit, Query, State},
+    http::{HeaderMap, HeaderValue, Request, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, Response},
     routing::{get, post},
 };
 use base64::Engine;
@@ -25,41 +27,44 @@ use bulbul_safe::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower_http::services::ServeDir;
 
 const MAX_CHAPTER_CHARS: usize = 12_000;
 const MAX_QUESTION_CHARS: usize = 2_000;
+const MAX_CONTEXT_CHARS: usize = 4_000;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+const MAX_UPLOAD_B64_CHARS: usize = (MAX_UPLOAD_BYTES * 4).div_ceil(3) + 4;
+const MAX_NARRATE_CHUNKS: usize = 40;
 const MAX_SESSION_CLIENTS: usize = 64;
+const SESSION_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_KEY_RATE_LIMIT_PER_MIN: usize = 30;
+const DEFAULT_KEY_GLOBAL_RATE_LIMIT_PER_MIN: usize = 120;
+const BYOK_NEW_SESSION_RATE_LIMIT_PER_MIN: usize = 12;
+const MAX_RATE_BUCKETS: usize = 2048;
 
 struct RateLimiter {
     buckets: HashMap<String, VecDeque<Instant>>,
+    global: VecDeque<Instant>,
 }
 
 impl RateLimiter {
     fn new() -> Self {
         Self {
             buckets: HashMap::new(),
+            global: VecDeque::new(),
         }
     }
 
-    fn allow(&mut self, ip: &str, max_per_min: usize) -> bool {
-        let now = Instant::now();
+    fn allow_bucket(q: &mut VecDeque<Instant>, now: Instant, max_per_min: usize) -> bool {
         let cutoff = Duration::from_secs(60);
-        if self.buckets.len() > 256 {
-            self.buckets.retain(|_, q| {
-                q.back()
-                    .is_some_and(|t| now.saturating_duration_since(*t) < cutoff)
-            });
-        }
-        let q = self.buckets.entry(ip.to_string()).or_default();
         while let Some(front) = q.front() {
             if now.saturating_duration_since(*front) >= cutoff {
                 q.pop_front();
@@ -73,44 +78,98 @@ impl RateLimiter {
         q.push_back(now);
         true
     }
+
+    fn allow(&mut self, key: &str, max_per_min: usize, global_cap: Option<usize>) -> bool {
+        let now = Instant::now();
+        let cutoff = Duration::from_secs(60);
+        if let Some(cap) = global_cap
+            && !Self::allow_bucket(&mut self.global, now, cap)
+        {
+            return false;
+        }
+        if self.buckets.len() > 256 {
+            self.buckets.retain(|_, q| {
+                q.back()
+                    .is_some_and(|t| now.saturating_duration_since(*t) < cutoff)
+            });
+        }
+        if self.buckets.len() >= MAX_RATE_BUCKETS
+            && !self.buckets.contains_key(key)
+            && let Some(oldest_key) = self
+                .buckets
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                .map(|(k, _)| k.clone())
+        {
+            self.buckets.remove(&oldest_key);
+        }
+        let safe_key: &str = if key.len() > 64 { &key[..64] } else { key };
+        let q = self.buckets.entry(safe_key.to_string()).or_default();
+        Self::allow_bucket(q, now, max_per_min)
+    }
 }
 
 #[derive(Clone)]
 struct CachedSession {
     bulbul: BulbulSafeClient,
     companion: SarvamCompanionClient,
+    last_used: Instant,
 }
 
 struct SessionCache {
-    map: HashMap<String, CachedSession>,
-    order: VecDeque<String>,
+    salt: u64,
+    map: HashMap<u64, CachedSession>,
+    order: VecDeque<u64>,
 }
 
 impl SessionCache {
     fn new() -> Self {
+        let salt = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x517cc1b727220a95);
         Self {
+            salt,
             map: HashMap::new(),
             order: VecDeque::new(),
         }
     }
 
-    fn get(&self, key: &str) -> Option<CachedSession> {
-        self.map.get(key).cloned()
+    fn hash_key(&self, key: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.salt.hash(&mut h);
+        key.hash(&mut h);
+        h.finish()
     }
 
-    /// FIFO bounded eviction: inserting a 65th session evicts only the oldest entry
-    /// instead of clearing every active user's shared AIMD & companion clients.
-    fn insert(&mut self, key: String, entry: CachedSession) {
-        if self.map.contains_key(&key) {
+    fn get(&mut self, key_hash: u64) -> Option<CachedSession> {
+        let now = Instant::now();
+        if let Some(entry) = self.map.get_mut(&key_hash) {
+            if now.saturating_duration_since(entry.last_used) <= SESSION_IDLE_TTL {
+                entry.last_used = now;
+                return Some(entry.clone());
+            }
+            self.map.remove(&key_hash);
+            self.order.retain(|k| *k != key_hash);
+        }
+        None
+    }
+
+    /// FIFO bounded eviction with idle TTL: never stores plaintext API keys in cache maps.
+    fn insert(&mut self, key_hash: u64, mut entry: CachedSession) {
+        let now = Instant::now();
+        if let Some(existing) = self.map.get_mut(&key_hash) {
+            existing.last_used = now;
             return;
         }
-        if self.order.len() >= MAX_SESSION_CLIENTS
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.map.remove(&oldest);
+        entry.last_used = now;
+        while self.order.len() >= MAX_SESSION_CLIENTS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
         }
-        self.order.push_back(key.clone());
-        self.map.insert(key, entry);
+        self.order.push_back(key_hash);
+        self.map.insert(key_hash, entry);
     }
 }
 
@@ -125,43 +184,56 @@ struct AppState {
     session_clients: Arc<RwLock<SessionCache>>,
     static_dir: PathBuf,
     audit_evidence_path: Option<PathBuf>,
+    trust_proxy_headers: bool,
 }
 
 impl AppState {
-    fn client_ip(headers: &HeaderMap) -> String {
-        headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("local")
-            .to_string()
+    fn client_ip(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+        if self.trust_proxy_headers
+            && let Some(xff) = headers
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.rsplit(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return xff.chars().take(64).collect();
+        }
+        peer.map(|a| a.ip().to_string())
+            .unwrap_or_else(|| "local".to_string())
     }
 
     async fn enforce_default_key_rate_limit(
         &self,
         headers: &HeaderMap,
+        peer: Option<SocketAddr>,
     ) -> Result<(), (StatusCode, Json<Value>)> {
         if self.header_key(headers).is_some() || self.default_api_key.is_empty() {
             return Ok(());
         }
-        let ip = Self::client_ip(headers);
+        let ip = format!("d:{}", self.client_ip(headers, peer));
         let mut rl = self.rate_limiter.lock().await;
-        if !rl.allow(&ip, DEFAULT_KEY_RATE_LIMIT_PER_MIN) {
+        if !rl.allow(
+            &ip,
+            DEFAULT_KEY_RATE_LIMIT_PER_MIN,
+            Some(DEFAULT_KEY_GLOBAL_RATE_LIMIT_PER_MIN),
+        ) {
             return Err(err_json(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Server demo rate limit reached (30 req/min). Add your own Sarvam API key via the API Key button for unlimited testing.",
+                "Server demo rate limit reached (30 req/min per IP, 120 req/min global). Add your own Sarvam API key via the API Key button for unlimited testing.",
             ));
         }
         Ok(())
     }
+
     fn header_key(&self, headers: &HeaderMap) -> Option<String> {
         headers
             .get("x-sarvam-api-key")
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| (0x21..=0x7E).contains(&b))
+            })
             .map(str::to_string)
     }
 
@@ -173,32 +245,61 @@ impl AppState {
     async fn resolve_session(
         &self,
         headers: &HeaderMap,
+        peer: Option<SocketAddr>,
     ) -> Result<CachedSession, (StatusCode, Json<Value>)> {
         if let Some(key) = self.header_key(headers) {
-            if key == self.default_api_key
+            if !self.default_api_key.is_empty()
+                && key == self.default_api_key
                 && let (Some(bulbul), Some(companion)) =
                     (self.default_client.clone(), self.default_companion.clone())
             {
-                return Ok(CachedSession { bulbul, companion });
+                return Ok(CachedSession {
+                    bulbul,
+                    companion,
+                    last_used: Instant::now(),
+                });
             }
-            {
-                let guard = self.session_clients.read().await;
-                if let Some(existing) = guard.get(&key) {
+            let key_hash = {
+                let mut guard = self.session_clients.write().await;
+                let h = guard.hash_key(&key);
+                if let Some(existing) = guard.get(h) {
                     return Ok(existing);
+                }
+                h
+            };
+            {
+                let rl_key = format!("b:{}", self.client_ip(headers, peer));
+                let mut rl = self.rate_limiter.lock().await;
+                if !rl.allow(&rl_key, BYOK_NEW_SESSION_RATE_LIMIT_PER_MIN, None) {
+                    return Err(err_json(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Too many new API key sessions created from this IP. Wait a minute and retry.",
+                    ));
                 }
             }
             let bulbul = BulbulSafeClient::new(ClientConfig::new(&key))
                 .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             let companion = SarvamCompanionClient::new(&key)
                 .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let entry = CachedSession { bulbul, companion };
+            let entry = CachedSession {
+                bulbul,
+                companion,
+                last_used: Instant::now(),
+            };
             let mut guard = self.session_clients.write().await;
-            guard.insert(key, entry.clone());
+            if let Some(existing) = guard.get(key_hash) {
+                return Ok(existing);
+            }
+            guard.insert(key_hash, entry.clone());
             return Ok(entry);
         }
 
         match (self.default_client.clone(), self.default_companion.clone()) {
-            (Some(bulbul), Some(companion)) => Ok(CachedSession { bulbul, companion }),
+            (Some(bulbul), Some(companion)) => Ok(CachedSession {
+                bulbul,
+                companion,
+                last_used: Instant::now(),
+            }),
             _ => Err(err_json(StatusCode::UNAUTHORIZED, "Missing SARVAM_API_KEY")),
         }
     }
@@ -206,16 +307,43 @@ impl AppState {
     async fn resolve_bulbul_client(
         &self,
         headers: &HeaderMap,
+        peer: Option<SocketAddr>,
     ) -> Result<BulbulSafeClient, (StatusCode, Json<Value>)> {
-        Ok(self.resolve_session(headers).await?.bulbul)
+        Ok(self.resolve_session(headers, peer).await?.bulbul)
     }
 
     async fn resolve_companion(
         &self,
         headers: &HeaderMap,
+        peer: Option<SocketAddr>,
     ) -> Result<SarvamCompanionClient, (StatusCode, Json<Value>)> {
-        Ok(self.resolve_session(headers).await?.companion)
+        Ok(self.resolve_session(headers, peer).await?.companion)
     }
+}
+
+async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; media-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'",
+        ),
+    );
+    if is_api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
 }
 
 fn map_bulbul_status(err: &BulbulError) -> StatusCode {
@@ -513,26 +641,72 @@ async fn audit_evidence(
             "audit-evidence.json not packaged on this server.",
         ));
     };
-    let raw = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let raw = tokio::fs::read_to_string(path).await.map_err(|_| {
+        err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load audit evidence.",
+        )
+    })?;
+    let val: Value = serde_json::from_str(&raw).map_err(|_| {
+        err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load audit evidence.",
+        )
+    })?;
     Ok(Json(val))
 }
 
 async fn parse_document(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<ParseDocReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    st.enforce_default_key_rate_limit(&headers).await?;
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
     let started = Instant::now();
-    let companion = st.resolve_companion(&headers).await?;
     let b64 = req.file_base64.trim();
     if b64.is_empty() {
         return Err(err_json(StatusCode::BAD_REQUEST, "Uploaded file is empty."));
     }
+    if b64.len() > MAX_UPLOAD_B64_CHARS {
+        return Err(err_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Document must be between 1 byte and 10 MiB.",
+        ));
+    }
+    let clean_mime = req
+        .mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        clean_mime.as_str(),
+        "application/pdf" | "image/png" | "image/jpeg" | "image/webp"
+    ) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "Unsupported document MIME type. Allowed: PDF, PNG, JPEG, WebP.",
+        ));
+    }
+    let safe_filename: String = req
+        .filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("document")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(128)
+        .collect();
+    let safe_filename = if safe_filename.is_empty() {
+        "document".to_string()
+    } else {
+        safe_filename
+    };
+    let safe_lang = validate_lang_code(&req.language);
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("Invalid file base64: {e}")))?;
@@ -544,7 +718,7 @@ async fn parse_document(
     }
 
     let parsed = companion
-        .parse_document(bytes, &req.filename, &req.mime_type, &req.language)
+        .parse_document(bytes, &safe_filename, &clean_mime, safe_lang)
         .await
         .map_err(|e| err_json(map_bulbul_status(&e), format!("Document AI failed: {e}")))?;
 
@@ -561,6 +735,7 @@ async fn parse_document(
 
 async fn narrate(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<NarrateReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -578,7 +753,27 @@ async fn narrate(
         ));
     }
 
-    st.enforce_default_key_rate_limit(&headers).await?;
+    let safe_source_lang = validate_lang_code(&req.source_lang).to_string();
+    let safe_target_lang = validate_lang_code(&req.target_lang).to_string();
+    let planned_chunks = chunk_text(
+        &working_text,
+        &ChunkOptions {
+            max_chars: 440,
+            carry_emotion: true,
+        },
+    );
+    if planned_chunks.len() > MAX_NARRATE_CHUNKS {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Chapter produces too many chunks ({} > max {MAX_NARRATE_CHUNKS}). Merge short paragraphs and retry.",
+                planned_chunks.len()
+            ),
+        ));
+    }
+
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
     let style = parse_translate_style(&req.translation_style);
 
     // Raw bypass mode (bulbul-safe: OFF) for direct side-by-side comparison
@@ -627,7 +822,13 @@ async fn narrate(
                 })?;
             if !tr_res.status().is_success() {
                 let code = tr_res.status().as_u16();
-                let msg = tr_res.text().await.unwrap_or_default();
+                let msg: String = tr_res
+                    .text()
+                    .await
+                    .unwrap_or_default()
+                    .chars()
+                    .take(300)
+                    .collect();
                 let http_status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
                 return Err((
                     http_status,
@@ -697,7 +898,13 @@ async fn narrate(
             .map(str::to_string);
 
         if !raw_res.status().is_success() {
-            let msg = raw_res.text().await.unwrap_or_default();
+            let msg: String = raw_res
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
             let http_status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY);
             return Err((
                 http_status,
@@ -786,18 +993,18 @@ async fn narrate(
 
     let mut pre_repairs: Vec<String> = Vec::new();
     let mut translated_text: Option<String> = None;
-    let should_translate = req.translate && req.source_lang != req.target_lang;
+    let should_translate = req.translate && safe_source_lang != safe_target_lang;
     if req.refine {
-        let companion = st.resolve_companion(&headers).await?;
+        let companion = st.resolve_companion(&headers, Some(peer)).await?;
         let refine_opts = RefineOptions {
             mode: RefineMode::parse(req.refine_mode.as_deref().unwrap_or("clean-ocr")),
-            language_code: req.source_lang.clone(),
+            language_code: safe_source_lang.clone(),
             strict_numbers: true,
         };
         let refine_san_opts = SanitizeOptions {
             normalize_textbook: !should_translate && req.normalize_textbook,
             normalize_indic: !should_translate && req.normalize_textbook,
-            language_code: Some(req.source_lang.clone()),
+            language_code: Some(safe_source_lang.clone()),
             ..Default::default()
         };
         let refined = companion
@@ -821,14 +1028,14 @@ async fn narrate(
                 normalize_textbook: false,
                 normalize_indic: false,
                 strip_all_tags: false,
-                language_code: Some(req.source_lang.clone()),
+                language_code: Some(safe_source_lang.clone()),
             },
         );
         pre_repairs.extend(pre_clean.repairs);
         if !pre_clean.text.trim().is_empty() {
-            let companion = st.resolve_companion(&headers).await?;
+            let companion = st.resolve_companion(&headers, Some(peer)).await?;
             let translated = companion
-                .translate_with_style(&pre_clean.text, &req.source_lang, &req.target_lang, style)
+                .translate_with_style(&pre_clean.text, &safe_source_lang, &safe_target_lang, style)
                 .await
                 .map_err(|e| err_json(map_bulbul_status(&e), format!("Translate failed: {e}")))?;
             working_text = translated.clone();
@@ -836,10 +1043,10 @@ async fn narrate(
         }
     }
 
-    let client = st.resolve_bulbul_client(&headers).await?;
+    let client = st.resolve_bulbul_client(&headers, Some(peer)).await?;
     let opts = SpeakOptions {
         model: "bulbul:v4-pro".to_string(),
-        language_code: req.target_lang.clone(),
+        language_code: safe_target_lang.clone(),
         speaker: req.speaker.clone(),
         pace: req.pace,
         loudness: req.loudness,
@@ -851,7 +1058,7 @@ async fn narrate(
             normalize_textbook: req.normalize_textbook,
             normalize_indic: req.normalize_textbook,
             strip_all_tags: false,
-            language_code: Some(req.target_lang.clone()),
+            language_code: Some(safe_target_lang.clone()),
         },
         ..Default::default()
     };
@@ -889,12 +1096,15 @@ async fn narrate(
 
 async fn preview_voice(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<PreviewVoiceReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    st.enforce_default_key_rate_limit(&headers).await?;
-    let client = st.resolve_bulbul_client(&headers).await?;
-    let sample = match req.language_code.as_str() {
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
+    let safe_lang = validate_lang_code(&req.language_code);
+    let client = st.resolve_bulbul_client(&headers, Some(peer)).await?;
+    let sample = match safe_lang {
         "hi-IN" => "हेलो! मैं DrishtiBook reader हूँ। आज का chapter सुनने के लिए ready हैं?",
         "mr-IN" => "नमस्कार! मी दृष्टिबुक रीडर आहे. आजचा धडा ऐकण्यासाठी तयार आहात का?",
         "ta-IN" => "வணக்கம்! நான் திருஷ்டிபுக் வாசிப்பாளர். இன்றைய பாடத்தைக் கேட்கத் தயாரா?",
@@ -913,14 +1123,14 @@ async fn preview_voice(
         .speaker
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| recommended_reader(&req.language_code).to_string());
+        .unwrap_or_else(|| recommended_reader(safe_lang).to_string());
 
     let res = client
         .speak(
             sample,
             &SpeakOptions {
                 model: "bulbul:v4-pro".to_string(),
-                language_code: req.language_code,
+                language_code: safe_lang.to_string(),
                 speaker: Some(resolved_speaker.clone()),
                 output_audio_codec: "wav".to_string(),
                 ..Default::default()
@@ -944,6 +1154,7 @@ async fn preview_voice(
 
 async fn study_aid(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<StudyAidReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -957,8 +1168,9 @@ async fn study_aid(
         ));
     }
 
-    st.enforce_default_key_rate_limit(&headers).await?;
-    let companion = st.resolve_companion(&headers).await?;
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let safe_lang = validate_lang_code(&req.language_code);
     let register_note = if req.translation_style != "formal" && safe_lang == "hi-IN" {
         " Use everyday Hinglish (Devanagari Hindi mixed with common English words like chapter, formula, concept)."
@@ -987,6 +1199,7 @@ async fn study_aid(
 
 async fn doubt(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<DoubtReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -999,13 +1212,21 @@ async fn doubt(
             format!("Chapter exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
-    st.enforce_default_key_rate_limit(&headers).await?;
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
 
-    let companion = st.resolve_companion(&headers).await?;
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let safe_lang = validate_lang_code(&req.language_code);
     let question = if let Some(b64) = req.audio_base64.filter(|s| !s.trim().is_empty()) {
+        let trimmed_b64 = b64.trim();
+        if trimmed_b64.len() > MAX_UPLOAD_B64_CHARS {
+            return Err(err_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Audio must be between 1 byte and 10 MiB.",
+            ));
+        }
         let audio_bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64.trim())
+            .decode(trimmed_b64)
             .map_err(|e| {
                 err_json(
                     StatusCode::BAD_REQUEST,
@@ -1018,7 +1239,8 @@ async fn doubt(
                 "Audio must be between 1 byte and 10 MiB.",
             ));
         }
-        let mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
+        let raw_mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
+        let mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim();
         let ext = if mime.contains("mp4") || mime.contains("m4a") {
             "mp4"
         } else if mime.contains("wav") {
@@ -1105,7 +1327,7 @@ async fn doubt(
         .await
         .map_err(|e| err_json(map_bulbul_status(&e), format!("LLM failed: {e}")))?;
 
-    let tts_client = st.resolve_bulbul_client(&headers).await?;
+    let tts_client = st.resolve_bulbul_client(&headers, Some(peer)).await?;
     let tts = tts_client
         .speak(
             &answer,
@@ -1137,6 +1359,7 @@ async fn doubt(
 
 async fn refine_text(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<RefineReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1150,9 +1373,10 @@ async fn refine_text(
             format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
-    st.enforce_default_key_rate_limit(&headers).await?;
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
     let safe_lang = validate_lang_code(&req.language_code);
-    let companion = st.resolve_companion(&headers).await?;
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let opts = RefineOptions {
         mode: RefineMode::parse(&req.mode),
         language_code: safe_lang.to_string(),
@@ -1179,6 +1403,7 @@ async fn refine_text(
 
 async fn prism_analyze(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<PrismAnalyzeReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1192,9 +1417,10 @@ async fn prism_analyze(
             format!("Text exceeds {MAX_CHAPTER_CHARS} character limit."),
         ));
     }
-    st.enforce_default_key_rate_limit(&headers).await?;
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
     let safe_lang = validate_lang_code(&req.language_code);
-    let companion = st.resolve_companion(&headers).await?;
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let analysis = companion
         .prism_analyze_tts(text, safe_lang)
         .await
@@ -1208,6 +1434,7 @@ async fn prism_analyze(
 
 async fn dictate_audio(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<DictateReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1215,7 +1442,24 @@ async fn dictate_audio(
     if b64.is_empty() {
         return Err(err_json(StatusCode::BAD_REQUEST, "Audio payload is empty."));
     }
-    st.enforce_default_key_rate_limit(&headers).await?;
+    if b64.len() > MAX_UPLOAD_B64_CHARS {
+        return Err(err_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Audio must be between 1 byte and 10 MiB.",
+        ));
+    }
+    if req
+        .context
+        .as_deref()
+        .is_some_and(|c| c.chars().count() > MAX_CONTEXT_CHARS)
+    {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Context exceeds {MAX_CONTEXT_CHARS} character limit."),
+        ));
+    }
+    st.enforce_default_key_rate_limit(&headers, Some(peer))
+        .await?;
     let audio_bytes = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| {
@@ -1231,7 +1475,8 @@ async fn dictate_audio(
         ));
     }
     let safe_lang = validate_lang_code(&req.language_code);
-    let mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
+    let raw_mime = req.audio_mime.as_deref().unwrap_or("audio/webm");
+    let mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim();
     let ext = if mime.contains("mp4") || mime.contains("m4a") {
         "mp4"
     } else if mime.contains("wav") {
@@ -1239,7 +1484,7 @@ async fn dictate_audio(
     } else {
         "webm"
     };
-    let companion = st.resolve_companion(&headers).await?;
+    let companion = st.resolve_companion(&headers, Some(peer)).await?;
     let res = companion
         .dictate(
             audio_bytes,
@@ -1315,6 +1560,9 @@ async fn main() {
         .build()
         .expect("failed to build HTTP client");
 
+    let trust_proxy_headers = std::env::var("TRUST_PROXY_HEADERS")
+        .map(|v| v.trim() != "0")
+        .unwrap_or(true);
     let state = AppState {
         default_api_key: default_api_key.clone(),
         default_client,
@@ -1325,6 +1573,7 @@ async fn main() {
         session_clients: Arc::new(RwLock::new(SessionCache::new())),
         static_dir: static_dir.clone(),
         audit_evidence_path,
+        trust_proxy_headers,
     };
 
     let app = Router::new()
@@ -1349,6 +1598,7 @@ async fn main() {
         .route("/api/dictate", post(dictate_audio))
         .route("/api/refine", post(refine_text))
         .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
+        .layer(middleware::from_fn(security_headers_middleware))
         .fallback_service(ServeDir::new(&static_dir))
         .with_state(state);
 
@@ -1374,5 +1624,10 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind port");
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("server error");
 }

@@ -1,4 +1,5 @@
 FROM debian:bookworm-slim
+# Rolling Linux x86_64 binary asset published under v0.4.0 release by build-linux-bin.yml (SHA-256 pinned below).
 ARG DRISHTIBOOK_URL="https://github.com/Arsh-Pathan/Bulbul-Safe/releases/download/v0.4.0/drishtibook-linux-x86_64"
 ARG DRISHTIBOOK_SHA256="3420721e7fd2562c676ffe6b6af4aaec1fb751dc653eb20275304451c2d95170"
 ADD "${DRISHTIBOOK_URL}" /usr/local/bin/drishtibook

@@ -6,7 +6,7 @@
 Raw text / HTML / Markdown / PDF
         |
         v
-[0] Optional Guarded LLM Refiner (src/refiner.rs, feature = "companion")
+[0] Optional Guarded LLM Refiner (src/refiner.rs core verifier + src/sarvam.rs feature = "companion")
     - sarvam-105b-conversations proposal at temperature 0.0
     - Deterministic Indic-digit-folded numeric, tag-injection, length & preamble verification
     - Automatic fallback to deterministic sanitize_for_bulbul on any violation

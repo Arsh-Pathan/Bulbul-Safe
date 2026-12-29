@@ -10,7 +10,7 @@
 //! - Spectral high-frequency energy ratio for whisper vs modal verification
 
 use crate::chunker::BoundaryKind;
-use crate::wav::{WavError, encode_wav_pcm16, parse_wav_samples};
+use crate::wav::{DecodedWav, WavError, parse_wav_samples, try_encode_wav_pcm16};
 use serde::Serialize;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -365,12 +365,10 @@ fn active_speech_ratio(samples: &[f64], sr: u32, num_channels: u16) -> f64 {
     ((active as f64 / total.max(1) as f64) * 1000.0).round() / 1000.0
 }
 
-/// Measure comprehensive broadcast & acoustic QA metrics on a 16-bit PCM WAV buffer.
-pub fn measure_audio_metrics(wav_buf: &[u8]) -> Result<AudioMetrics, WavError> {
-    let parsed = parse_wav_samples(wav_buf)?;
+fn measure_decoded_metrics(parsed: &DecodedWav) -> AudioMetrics {
     let samples = &parsed.samples;
     if samples.is_empty() {
-        return Ok(AudioMetrics {
+        return AudioMetrics {
             sample_rate: parsed.sample_rate,
             num_channels: parsed.num_channels,
             duration_sec: 0.0,
@@ -382,7 +380,7 @@ pub fn measure_audio_metrics(wav_buf: &[u8]) -> Result<AudioMetrics, WavError> {
             clipped_samples: 0,
             active_speech_ratio: 0.0,
             spectral_hf_ratio: 0.0,
-        });
+        };
     }
 
     let mut max_abs = 0.0f64;
@@ -412,7 +410,7 @@ pub fn measure_audio_metrics(wav_buf: &[u8]) -> Result<AudioMetrics, WavError> {
     let vad = active_speech_ratio(samples, parsed.sample_rate, parsed.num_channels);
     let hf = spectral_hf_ratio(samples, parsed.sample_rate, parsed.num_channels);
 
-    Ok(AudioMetrics {
+    AudioMetrics {
         sample_rate: parsed.sample_rate,
         num_channels: parsed.num_channels,
         duration_sec: parsed.duration_sec,
@@ -424,7 +422,13 @@ pub fn measure_audio_metrics(wav_buf: &[u8]) -> Result<AudioMetrics, WavError> {
         clipped_samples: clipped,
         active_speech_ratio: vad,
         spectral_hf_ratio: hf,
-    })
+    }
+}
+
+/// Measure comprehensive broadcast & acoustic QA metrics on a 16-bit PCM WAV buffer.
+pub fn measure_audio_metrics(wav_buf: &[u8]) -> Result<AudioMetrics, WavError> {
+    let parsed = parse_wav_samples(wav_buf)?;
+    Ok(measure_decoded_metrics(&parsed))
 }
 
 /// Apply optional BS.1770-4 loudness gain (`target_lufs`) capped by a 4x true-peak
@@ -441,7 +445,7 @@ pub fn apply_loudness_and_true_peak(
         return Err(WavError::MalformedHeader);
     }
     let parsed = parse_wav_samples(wav_buf)?;
-    let before = measure_audio_metrics(wav_buf)?;
+    let before = measure_decoded_metrics(&parsed);
     let mut gain_db = 0.0f64;
 
     if let Some(target) = target_lufs
@@ -477,7 +481,7 @@ pub fn apply_loudness_and_true_peak(
         out_samples.push(v);
     }
 
-    let out_wav = encode_wav_pcm16(parsed.sample_rate, parsed.num_channels, &out_samples);
+    let out_wav = try_encode_wav_pcm16(parsed.sample_rate, parsed.num_channels, &out_samples)?;
     let after = measure_audio_metrics(&out_wav)?;
     Ok((out_wav, true, before, after))
 }
@@ -637,10 +641,15 @@ pub fn stitch_pcm_crossfade(
     let sr = first.sample_rate;
     let ch = first.num_channels;
     let ch_usize = ch.max(1) as usize;
+    let mut first_opt = Some(first);
 
     let mut trimmed_chunks: Vec<Vec<f64>> = Vec::with_capacity(chunks.len());
     for (idx, buf) in chunks.iter().enumerate() {
-        let p = parse_wav_samples(buf)?;
+        let p = if idx == 0 {
+            first_opt.take().unwrap()
+        } else {
+            parse_wav_samples(buf)?
+        };
         if idx > 0 && (p.sample_rate != sr || p.num_channels != ch || p.bits_per_sample != 16) {
             return Err(WavError::FormatMismatch {
                 index: idx,
@@ -701,9 +710,10 @@ pub fn stitch_pcm_crossfade(
     }
 
     if trimmed_chunks.len() == 1 {
-        return Ok(encode_wav_pcm16(sr, ch, &trimmed_chunks[0]));
+        return try_encode_wav_pcm16(sr, ch, &trimmed_chunks[0]);
     }
 
+    const MAX_STITCH_SAMPLES: usize = 100_000_000;
     let xfade_frames = ((cfg.crossfade_ms / 1000.0) * sr as f64).round() as usize;
     let mut out = Vec::new();
 
@@ -728,7 +738,18 @@ pub fn stitch_pcm_crossfade(
 
         if pause_ms > 0.0 {
             let pause_frames = ((pause_ms / 1000.0) * sr as f64).round() as usize;
-            out.resize(out.len() + pause_frames * ch_usize, 0.0);
+            let pause_samples = pause_frames
+                .checked_mul(ch_usize)
+                .ok_or(WavError::SizeOverflow)?;
+            let next_len = out
+                .len()
+                .checked_add(pause_samples)
+                .and_then(|v| v.checked_add(chunk.len()))
+                .ok_or(WavError::SizeOverflow)?;
+            if next_len > MAX_STITCH_SAMPLES {
+                return Err(WavError::SizeOverflow);
+            }
+            out.resize(out.len() + pause_samples, 0.0);
             out.extend_from_slice(&chunk);
         } else {
             // Overlap-add Hann crossfade with zero amplitude dip for coherent signals.
@@ -745,19 +766,28 @@ pub fn stitch_pcm_crossfade(
                         out[oi] = out[oi] * w_out + chunk[k * ch_usize + c] * w_in;
                     }
                 }
-                out.extend_from_slice(&chunk[n * ch_usize..]);
+                let rem = &chunk[n * ch_usize..];
+                if out.len().saturating_add(rem.len()) > MAX_STITCH_SAMPLES {
+                    return Err(WavError::SizeOverflow);
+                }
+                out.extend_from_slice(rem);
             } else {
+                if out.len().saturating_add(chunk.len()) > MAX_STITCH_SAMPLES {
+                    return Err(WavError::SizeOverflow);
+                }
                 out.extend_from_slice(&chunk);
             }
         }
     }
 
-    Ok(encode_wav_pcm16(sr, ch, &out))
+    try_encode_wav_pcm16(sr, ch, &out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::wav::encode_wav_pcm16;
 
     #[test]
     fn true_peak_detects_intersample_peak_above_0dbfs() {

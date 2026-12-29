@@ -7,6 +7,51 @@
 //! - 500-character Indic Unicode chunking limit on `bulbul:v4-pro`
 //! - `as-IN` HTTP 400 routing requirement (`bn-IN` with Assamese speakers)
 //! - Inter-sample and hard PCM clipping with `warnings: []`
+//!
+//! # Quick Examples (Offline, Verified by `cargo test --doc`)
+//!
+//! ```
+//! use bulbul_safe::{SanitizeOptions, sanitize_for_bulbul};
+//!
+//! // Language-aware: Tamil preserves native symbols without injecting English words.
+//! let ta = sanitize_for_bulbul(
+//!     "<b>தமிழ்</b> 100°C, ₹500.",
+//!     &SanitizeOptions {
+//!         language_code: Some("ta-IN".into()),
+//!         ..Default::default()
+//!     },
+//! );
+//! assert!(!ta.text.contains("<b>"));
+//! assert!(!ta.text.contains("rupees"));
+//! assert!(ta.text.contains("₹500"));
+//! ```
+//!
+//! ```
+//! use bulbul_safe::{ChunkOptions, chunk_text, list_voices};
+//!
+//! let as_voices = list_voices(Some("as-IN"), None, None);
+//! assert!(!as_voices.is_empty());
+//!
+//! let chunks = chunk_text(
+//!     "Dr. A. P. J. Abdul Kalam inspired millions. Next sentence.",
+//!     &ChunkOptions { max_chars: 120, carry_emotion: true },
+//! );
+//! assert_eq!(chunks.len(), 1);
+//! ```
+//!
+//! ```
+//! use bulbul_safe::{RefineMode, RefineOptions, compute_wer_cer, verify_refinement};
+//!
+//! let opts = RefineOptions {
+//!     mode: RefineMode::Spoken,
+//!     language_code: "en-IN".into(),
+//!     strict_numbers: true,
+//! };
+//! assert!(verify_refinement("Bill no. 14 on 14-08-2026.", "Bill number 14 on 14/08/2026.", &opts).is_empty());
+//!
+//! let metrics = compute_wer_cer("वर्ष २०२६ में ₹५००", "वर्ष 2026 में ₹500");
+//! assert_eq!(metrics.wer, 0.0);
+//! ```
 
 pub mod chunker;
 pub mod client;

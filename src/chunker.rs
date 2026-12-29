@@ -139,7 +139,9 @@ fn split_grapheme_clusters(s: &str) -> Vec<String> {
 }
 
 fn is_abbreviation_before_dot(buf: &str) -> bool {
-    let trimmed = buf.trim_end_matches('.');
+    let trimmed = buf
+        .trim_end_matches(['"', '\'', '\u{201D}', '\u{2019}', ')'])
+        .trim_end_matches('.');
     let last_word = trimmed
         .split_whitespace()
         .last()
@@ -150,6 +152,9 @@ fn is_abbreviation_before_dot(buf: &str) -> bool {
     }
     if last_word.chars().all(|c| c.is_ascii_digit()) && last_word.len() <= 2 {
         return true; // Numbered list prefix like "1."
+    }
+    if last_word.len() == 1 && last_word.chars().all(|c| c.is_ascii_uppercase()) {
+        return true; // Single-letter initials like "A.", "P.", "J." in "Dr. A. P. J. Abdul Kalam"
     }
     let lower = last_word.to_lowercase();
     matches!(
@@ -182,14 +187,19 @@ struct Unit {
 }
 
 fn split_sentences(text: &str) -> Vec<Unit> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut units = Vec::new();
-    let paragraphs: Vec<&str> = text
+    // Split true paragraphs only on blank lines (`\n\n`); join single `\n` soft wraps with `' '`.
+    let paragraphs: Vec<String> = normalized
         .split("\n\n")
-        .flat_map(|block| {
-            // Treat single newlines as paragraph breaks only when non-empty.
-            block.split('\n')
+        .map(|block| {
+            block
+                .split('\n')
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
         })
-        .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
 
@@ -202,6 +212,7 @@ fn split_sentences(text: &str) -> Vec<Unit> {
             buf.push(c);
             let is_terminal = matches!(c, '.' | '!' | '?' | '।' | '॥' | '۔');
             if is_terminal {
+                let dot_idx = i;
                 // Include immediately following closing quotes/parens in the same sentence.
                 while let Some(&q) = chars.get(i + 1) {
                     if matches!(q, '"' | '\'' | '\u{201D}' | '\u{2019}' | ')') {
@@ -212,9 +223,9 @@ fn split_sentences(text: &str) -> Vec<Unit> {
                     }
                 }
                 let next_is_space_or_end = chars.get(i + 1).is_none_or(|n| n.is_whitespace());
-                let prev_is_digit = i > 0
+                let prev_is_digit = dot_idx > 0
                     && chars
-                        .get(i.saturating_sub(1))
+                        .get(dot_idx.saturating_sub(1))
                         .is_some_and(|ch| ch.is_ascii_digit());
                 let next_is_digit = chars.get(i + 1).is_some_and(|ch| ch.is_ascii_digit());
                 let is_decimal = c == '.' && prev_is_digit && next_is_digit;
@@ -460,7 +471,7 @@ fn starts_with_emotion(chunk: &str) -> Option<String> {
 pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
     let max_chars = opts.max_chars.clamp(60, 2450);
     let tag_reserve = if opts.carry_emotion { 28 } else { 0 };
-    let effective_max = max_chars.saturating_sub(tag_reserve).max(40);
+    let effective_max = max_chars.saturating_sub(tag_reserve).max(32);
 
     let units: Vec<Unit> = split_sentences(text)
         .into_iter()
@@ -520,20 +531,33 @@ pub fn chunk_text(text: &str, opts: &ChunkOptions) -> Vec<TextChunk> {
             continue;
         }
 
-        let leading = starts_with_emotion(&raw.text);
+        let mut working_raw = raw.text.as_str();
+        // If a continuation chunk begins with an unmatched closing tag matching the active emotion,
+        // pop it and strip the orphan closer so following neutral text is labeled accurately.
+        if opts.carry_emotion
+            && let Some(active) = stack.last().cloned()
+        {
+            let close_tok = format!("</{active}>");
+            let trimmed_start = working_raw.trim_start();
+            if let Some(after) = trimmed_start.strip_prefix(&close_tok) {
+                stack.pop();
+                working_raw = after.trim_start();
+            }
+        }
+
+        let leading = starts_with_emotion(working_raw);
         let mut chunk = if opts.carry_emotion
             && leading.is_none()
             && let Some(active) = stack.last()
-            && !raw.text.trim_start().starts_with(&format!("</{active}>"))
         {
-            format!("<{active}>{}", raw.text.trim_start())
+            format!("<{active}>{}", working_raw.trim_start())
         } else {
-            raw.text.clone()
+            working_raw.to_string()
         };
         let label_emotion = leading
             .or_else(|| stack.last().cloned())
             .unwrap_or_else(|| "neutral".to_string());
-        update_emotion_stack(&raw.text, &mut stack);
+        update_emotion_stack(working_raw, &mut stack);
         if opts.carry_emotion
             && let Some(active) = stack.last()
             && !chunk.trim_end().ends_with(&format!("</{active}>"))
@@ -741,6 +765,66 @@ mod tests {
                 "empty emotion wrapper: {}",
                 c.text
             );
+        }
+    }
+
+    #[test]
+    fn joins_soft_wrapped_lines_preserves_initials_and_respects_60_char_limit() {
+        let wrapped = "This is line one\nof the same paragraph.\nAnd line three.";
+        let chunks = chunk_text(
+            wrapped,
+            &ChunkOptions {
+                max_chars: 440,
+                carry_emotion: true,
+            },
+        );
+        assert_eq!(chunks.len(), 1, "soft wraps must stay in one chunk");
+        assert!(chunks[0].text.contains("one of the same"));
+
+        let initials = "Dr. A. P. J. Abdul Kalam inspired millions. Next sentence here.";
+        let ichunks = chunk_text(
+            initials,
+            &ChunkOptions {
+                max_chars: 440,
+                carry_emotion: false,
+            },
+        );
+        assert_eq!(ichunks.len(), 1);
+
+        let tight = "<confused>This is a slightly long sentence inside a confused emotion tag that must wrap tightly.</confused>";
+        let tchunks = chunk_text(
+            tight,
+            &ChunkOptions {
+                max_chars: 60,
+                carry_emotion: true,
+            },
+        );
+        assert!(tchunks.len() >= 2);
+        for c in &tchunks {
+            assert!(
+                c.chars <= 60,
+                "chunk exceeded max_chars=60: {} ({})",
+                c.chars,
+                c.text
+            );
+        }
+
+        let close_lead = format!(
+            "<whisper>{}</whisper> Normal sentence follows.",
+            "word ".repeat(14)
+        );
+        let cchunks = chunk_text(
+            &close_lead,
+            &ChunkOptions {
+                max_chars: 65,
+                carry_emotion: true,
+            },
+        );
+        if let Some(last) = cchunks.last() {
+            assert!(!last.text.trim_start().starts_with("</whisper>"));
+            if last.text.contains("Normal sentence") {
+                assert_eq!(last.emotion, "neutral");
+            }
         }
     }
 }

@@ -16,3 +16,15 @@ Interactive browser showcase: [`https://bulbul-safe.code-host.online/demos`](htt
 | [`drishtibook`](./drishtibook) | Rust + Next.js | Full accessible textbook reader web app wiring **8 Sarvam products** (`bulbul:v4-pro`, `sarvam-prism`, Token Factory RAG, `dictate-v1`, Document AI, `mayura:v1`, `sarvam-105b-conversations`, `saaras:v3`) | `cargo run --example drishtibook` | Env or session key |
 | `voice_agent_quickstart.py` | Python (stdlib) | LLM voice-agent guard, chunking, WER/CER, duration anomaly check & `/stream` MP3 | `python sdk/python/examples/voice_agent_quickstart.py` | `--live` |
 | `batch_upi_alerts.py` | Python (stdlib) | Indian UPI/OTP/date normalization + `as-IN -> bn-IN` & OPUS pre-flight guards | `python sdk/python/examples/batch_upi_alerts.py` | `--live` |
+
+## Run All Offline Examples (No API Key Required)
+
+> Note: `prism_director_pipeline` and `drishtibook` require the default `companion` feature flag.
+
+```bash
+for ex in upi_finance_alerts voice_agent_guard prescription_care_voice story_podcast_master multilingual_router ci_eval_gate prism_director_pipeline; do
+  cargo run --example "$ex"
+done
+python sdk/python/examples/voice_agent_quickstart.py
+python sdk/python/examples/batch_upi_alerts.py
+```

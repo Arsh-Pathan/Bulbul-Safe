@@ -42,10 +42,10 @@ Synthesize text, files (`.txt`, `.md`, `.html`, `.pdf`, images), or stdin (`-`).
 Key flags:
 - `--text <string>` or positional file / `-` for stdin
 - `--out <path>` (if codec outputs WAV, automatically adjusts extension rather than writing RIFF bytes to `.mp3`)
-- `--lang`, `--speaker`, `--style`, `--sample-rate`, `--max-chars`, `--pause-sec`
+- `--lang`, `--translate`, `--model`, `--speaker`, `--mode`, `--codec`, `--style`, `--sample-rate`, `--max-chars`, `--pause-sec`, `--base-url`
 - `--target-lufs <float>` (BS.1770-4 normalization)
 - `--no-crossfade`, `--no-headroom`, `--no-normalize`, `--no-sanitize`
-- `--dry-run` (prints JSON plan with `dry_run`, `source_lang`, `target_lang`, `codec`, `mode`, `chars`, `chunks` without network calls)
+- `--dry-run` (prints JSON plan with `dry_run`, `model`, `source_lang`, `target_lang`, `routed_language_code`, `resolved_speaker`, `codec`, `sample_rate`, `loudness`, `mode`, `guards`, `chars`, `chunks` without network calls)
 - `--json` (machine-readable output)
 
 ```bash
@@ -61,7 +61,7 @@ bulbul-safe batch ./chapters --out ./audio_out --lang hi-IN
 ```
 
 ### `eval`
-Run a golden evaluation suite (`tests/golden_suite.json` ships 12 cases across safety, Indic TN, code-mix, chunking, routing, multilingual, and acoustics).
+Run a golden evaluation suite (`tests/golden_suite.json` ships 18 cases across all 12 supported Indian languages, covering safety, Indic TN, code-mix, chunking, routing, multilingual, and acoustics).
 
 ```bash
 bulbul-safe eval \

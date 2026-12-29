@@ -95,7 +95,8 @@ function escapeHtml(s: string) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 type ReaderTab = "listen" | "doubt" | "notes";
@@ -213,11 +214,21 @@ export default function ReaderPage() {
     [languages]
   );
 
+  const loadedVoiceKeyRef = useRef("");
   useEffect(() => {
+    const match = languages.find((l) => l.code === targetLang);
+    const effectiveLang = voiceQuery.trim()
+      ? ""
+      : !match || match.native_pro_voices
+        ? targetLang
+        : "";
+    const fetchKey = `${effectiveLang}|${voiceQuery.trim()}|${style}`;
+    if (loadedVoiceKeyRef.current === fetchKey) return;
+    loadedVoiceKeyRef.current = fetchKey;
     const controller = new AbortController();
     loadVoices(targetLang, voiceQuery, style, controller.signal);
     return () => controller.abort();
-  }, [targetLang, voiceQuery, style, loadVoices]);
+  }, [targetLang, voiceQuery, style, languages, loadVoices]);
 
   useEffect(() => {
     return () => {
@@ -808,7 +819,8 @@ export default function ReaderPage() {
 
   const exportPack = () => {
     if (!narration?.audio_base64) return;
-    const html = `<!doctype html><html lang="${escapeHtml(targetLang)}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>DrishtiBook Study Pack</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;line-height:1.6;color:#14151c}audio{width:100%}</style></head><body><h1>DrishtiBook Offline Pack</h1><audio controls src="data:${escapeHtml(narration.mime_type || "audio/wav")};base64,${narration.audio_base64}"></audio><p>${escapeHtml(narration.sanitized_text || "").replace(/\n/g, "<br>")}</p></body></html>`;
+    const safeB64 = narration.audio_base64.replace(/[^A-Za-z0-9+/=]/g, "");
+    const html = `<!doctype html><html lang="${escapeHtml(targetLang)}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>DrishtiBook Study Pack</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;line-height:1.6;color:#14151c}audio{width:100%}</style></head><body><h1>DrishtiBook Offline Pack</h1><audio controls src="data:${escapeHtml(narration.mime_type || "audio/wav")};base64,${safeB64}"></audio><p>${escapeHtml(narration.sanitized_text || "").replace(/\n/g, "<br>")}</p></body></html>`;
     const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -1087,7 +1099,7 @@ export default function ReaderPage() {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-[0.85fr_1.15fr]">
                   <div>
                     <label htmlFor="tgt-lang" className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                      Language
+                      Output language
                     </label>
                     <select
                       id="tgt-lang"
@@ -1126,7 +1138,8 @@ export default function ReaderPage() {
                         type="button"
                         onClick={previewVoice}
                         disabled={previewLoading}
-                        aria-label="Preview voice"
+                        aria-label="Hear sample audio"
+                        title="Preview voice"
                         className="btn-secondary-pill shrink-0 rounded-xl px-3 py-2 text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
                         <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1476,15 +1489,17 @@ export default function ReaderPage() {
                       <div className="flex gap-2">
                         <button
                           type="button"
+                          disabled={chunkIdx <= 0}
                           onClick={() => playChunkAt(chunkIdx - 1)}
-                          className="btn-secondary-pill rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
+                          className="btn-secondary-pill rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           Prev (J)
                         </button>
                         <button
                           type="button"
+                          disabled={chunkIdx >= Math.max(0, chunks.length - 1)}
                           onClick={() => playChunkAt(chunkIdx + 1)}
-                          className="btn-secondary-pill rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
+                          className="btn-secondary-pill rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           Next (L)
                         </button>
@@ -1540,7 +1555,9 @@ export default function ReaderPage() {
                       {narration.sanitized_text && (
                         <details className="mt-2">
                           <summary className="cursor-pointer text-[11px] text-[var(--muted)] hover:text-[var(--ink)]">
-                            View sanitized text sent to bulbul:v4-pro
+                            {narration.bulbul_safe === false
+                              ? "View raw text sent to bulbul:v4-pro"
+                              : "View sanitized text sent to bulbul:v4-pro"}
                           </summary>
                           <div className="mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--surface-prose)] p-2.5 font-mono-code text-[11px] text-[var(--ink)]">
                             {narration.sanitized_text}

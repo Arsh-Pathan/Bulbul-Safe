@@ -38,7 +38,7 @@ export default function RootLayout({
             </a>
             <div className="sarvam-aura" aria-hidden="true" />
             <Topbar />
-            <main id="main-content" className="relative z-10 min-h-[calc(100dvh-132px)]">
+            <main id="main-content" className="relative z-10 isolate min-h-[calc(100dvh-132px)]">
               {children}
             </main>
             <Footer />

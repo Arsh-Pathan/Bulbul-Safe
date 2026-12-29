@@ -205,7 +205,13 @@ impl SarvamCompanionClient {
                             let base_ms = BACKOFF_MS.get(attempt).copied().unwrap_or(1800);
                             Duration::from_millis(base_ms + (attempt as u64 * 137))
                         });
-                    let message = resp.text().await.unwrap_or_default();
+                    let message: String = resp
+                        .text()
+                        .await
+                        .unwrap_or_default()
+                        .chars()
+                        .take(300)
+                        .collect();
                     let retryable = matches!(status, 429 | 502 | 503 | 504);
                     if retryable && attempt < BACKOFF_MS.len() {
                         tokio::time::sleep(wait).await;
@@ -249,8 +255,33 @@ impl SarvamCompanionClient {
             TranslateStyle::Formal => ("sarvam-translate:v1", None, 1400usize),
         };
 
+        let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let paragraphs: Vec<String> = normalized_text
+            .split("\n\n")
+            .map(|block| {
+                block
+                    .split('\n')
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|p| !p.is_empty())
+            .collect();
+        // Pack consecutive short paragraphs up to max_chunk_chars to prevent HTTP fan-out amplification.
+        let mut packed_paras: Vec<String> = Vec::new();
+        for p in paragraphs {
+            if let Some(last) = packed_paras.last_mut()
+                && last.chars().count() + 2 + p.chars().count() <= max_chunk_chars
+            {
+                last.push_str("\n\n");
+                last.push_str(&p);
+            } else {
+                packed_paras.push(p);
+            }
+        }
         let mut translated_parts = Vec::new();
-        for para in text.split('\n') {
+        for para in packed_paras {
             let trimmed = para.trim();
             if trimmed.is_empty() {
                 continue;
@@ -483,6 +514,12 @@ impl SarvamCompanionClient {
         text: &str,
         language_code: &str,
     ) -> Result<PrismTtsAnalysis, BulbulError> {
+        if text.trim().is_empty() {
+            return Err(BulbulError::Api {
+                status: 400,
+                message: "Text for sarvam-prism analysis cannot be empty.".to_string(),
+            });
+        }
         let url = format!("{}/v2/systemone", self.base_url);
         let snippet: String = text.chars().take(2400).collect();
         let req_body = serde_json::json!({
@@ -521,11 +558,18 @@ impl SarvamCompanionClient {
             status: 502,
             message: format!("sarvam-prism decode error ({e})"),
         })?;
-        let answers = &val["answers"];
+        let answers = val
+            .get("answers")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| BulbulError::Api {
+                status: 502,
+                message: "sarvam-prism returned unexpected schema (missing answers object)"
+                    .to_string(),
+            })?;
         let domain = answers["domain"]["choice"]
             .as_str()
             .unwrap_or("edtech")
-            .to_string();
+            .to_ascii_lowercase();
         let domain_confidence = answers["domain"]["confidence"].as_f64().unwrap_or(0.0);
         let mut domain_probabilities = HashMap::new();
         if let Some(obj) = answers["domain"]["probabilities"].as_object() {
@@ -635,34 +679,65 @@ impl SarvamCompanionClient {
         question: &str,
         top_k: usize,
     ) -> Result<Vec<RetrievedPassage>, BulbulError> {
-        let passages: Vec<String> = chapter
-            .split('\n')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .take(32)
-            .map(|s| s.chars().take(1200).collect())
-            .collect();
+        let normalized = chapter.replace("\r\n", "\n").replace('\r', "\n");
+        let mut passages: Vec<String> = Vec::new();
+        for block in normalized.split("\n\n") {
+            let joined = block
+                .split('\n')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if joined.is_empty() {
+                continue;
+            }
+            if joined.chars().count() <= 900 {
+                passages.push(joined);
+            } else {
+                for ch in crate::chunker::chunk_text(
+                    &joined,
+                    &crate::chunker::ChunkOptions {
+                        max_chars: 900,
+                        carry_emotion: false,
+                    },
+                ) {
+                    passages.push(ch.text);
+                    if passages.len() >= 48 {
+                        break;
+                    }
+                }
+            }
+            if passages.len() >= 48 {
+                break;
+            }
+        }
+        passages.truncate(48);
         if passages.is_empty() || top_k == 0 {
             return Ok(Vec::new());
         }
-        let mut inputs = Vec::with_capacity(passages.len() + 1);
-        inputs.push(format!("task: search result | query: {question}"));
-        for p in &passages {
-            inputs.push(format!("title: none | text: {p}"));
-        }
-        let vectors = self.embed(&inputs).await?;
-        if vectors.len() < 2 {
+        let q_vec_res = self
+            .embed(&[format!("task: search result | query: {question}")])
+            .await?;
+        let Some(q_vec) = q_vec_res.into_iter().next() else {
             return Ok(Vec::new());
+        };
+        let mut passage_vecs: Vec<Vec<f32>> = Vec::with_capacity(passages.len());
+        for batch in passages.chunks(32) {
+            let inputs: Vec<String> = batch
+                .iter()
+                .map(|p| format!("title: none | text: {p}"))
+                .collect();
+            let vecs = self.embed(&inputs).await?;
+            passage_vecs.extend(vecs);
         }
-        let q_vec = &vectors[0];
         let mut scored: Vec<RetrievedPassage> = passages
             .into_iter()
             .enumerate()
             .filter_map(|(idx, text)| {
-                let v = vectors.get(idx + 1)?;
+                let v = passage_vecs.get(idx)?;
                 Some(RetrievedPassage {
                     index: idx,
-                    score: cosine_similarity(q_vec, v),
+                    score: cosine_similarity(&q_vec, v),
                     text,
                 })
             })
@@ -688,7 +763,7 @@ impl SarvamCompanionClient {
         let url = format!("{}/v2/dictate", self.base_url);
         let shared = std::sync::Arc::new(audio_bytes);
         let fname = filename.to_string();
-        let mime_owned = mime.to_string();
+        let mime_owned = mime.split(';').next().unwrap_or(mime).trim().to_string();
         let lang_owned = language_code.map(str::to_string);
         let ctx_owned = context.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
             serde_json::json!({ "text": s.chars().take(1200).collect::<String>() }).to_string()
@@ -717,9 +792,17 @@ impl SarvamCompanionClient {
             status: 502,
             message: format!("dictate decode error ({e})"),
         })?;
+        let text_opt = val.get("text").and_then(serde_json::Value::as_str);
+        let tx_opt = val.get("transcript").and_then(serde_json::Value::as_str);
+        if text_opt.is_none() && tx_opt.is_none() {
+            return Err(BulbulError::Api {
+                status: 502,
+                message: "dictate returned unexpected schema (missing text/transcript)".to_string(),
+            });
+        }
         Ok(DictateResult {
-            text: val["text"].as_str().unwrap_or_default().to_string(),
-            transcript: val["transcript"].as_str().unwrap_or_default().to_string(),
+            text: text_opt.unwrap_or_default().to_string(),
+            transcript: tx_opt.unwrap_or_default().to_string(),
             language_code: val["language_code"].as_str().map(str::to_string),
             model: val["model"].as_str().map(str::to_string),
             request_id: val["request_id"].as_str().map(str::to_string),
@@ -750,7 +833,7 @@ impl SarvamCompanionClient {
         let url = format!("{}/speech-to-text", self.base_url);
         let shared = std::sync::Arc::new(audio_bytes);
         let fname = filename.to_string();
-        let mime_owned = mime.to_string();
+        let mime_owned = mime.split(';').next().unwrap_or(mime).trim().to_string();
         let lang_owned = language_code.map(str::to_string);
         let mode_owned = mode.map(str::to_string);
 
@@ -806,29 +889,26 @@ impl SarvamCompanionClient {
         poll_interval_ms: u64,
         max_attempts: usize,
     ) -> Result<DocumentParseResult, BulbulError> {
-        let file_part = multipart::Part::bytes(bytes)
-            .file_name(filename.to_string())
-            .mime_str(mime)?;
-        let form = multipart::Form::new()
-            .part("file", file_part)
-            .text("language", language.to_string())
-            .text("output_format", "md".to_string());
-
-        let start_res = self
-            .http
-            .post(format!("{}/doc-ai/v1/job/parse", self.base_url))
-            .header("api-subscription-key", &self.api_key)
-            .multipart(form)
-            .send()
+        let shared = std::sync::Arc::new(bytes);
+        let fname = filename.to_string();
+        let mime_owned = mime.split(';').next().unwrap_or(mime).trim().to_string();
+        let lang_owned = language.to_string();
+        let parse_url = format!("{}/doc-ai/v1/job/parse", self.base_url);
+        let start_text = self
+            .send_with_retry(|http| {
+                let part = multipart::Part::bytes((*shared).clone())
+                    .file_name(fname.clone())
+                    .mime_str(&mime_owned)
+                    .unwrap_or_else(|_| {
+                        multipart::Part::bytes((*shared).clone()).file_name(fname.clone())
+                    });
+                let form = multipart::Form::new()
+                    .part("file", part)
+                    .text("language", lang_owned.clone())
+                    .text("output_format", "md".to_string());
+                http.post(&parse_url).multipart(form)
+            })
             .await?;
-
-        if !start_res.status().is_success() {
-            let status = start_res.status().as_u16();
-            let message = start_res.text().await.unwrap_or_default();
-            return Err(BulbulError::Api { status, message });
-        }
-
-        let start_text = start_res.text().await.unwrap_or_default();
         let started: DocAiStartRes =
             serde_json::from_str(&start_text).map_err(|e| BulbulError::Api {
                 status: 502,
@@ -1010,11 +1090,26 @@ fn mask_bulbul_tags(input: &str, masks: &mut Vec<String>) -> String {
 }
 
 fn unmask_bulbul_tags(input: &str, masks: &[String]) -> String {
-    let mut out = input.to_string();
-    for (idx, tag) in masks.iter().enumerate() {
-        out = out.replace(&format!("__BTAG_{idx}__"), tag);
+    if masks.is_empty() {
+        return input.to_string();
     }
-    out
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = R.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)_{0,2}\s*btag\s*_?\s*([0-9\u{0966}-\u{096F}\u{09E6}-\u{09EF}\u{0A66}-\u{0A6F}\u{0AE6}-\u{0AEF}\u{0B66}-\u{0B6F}\u{0BE6}-\u{0BEF}\u{0C66}-\u{0C6F}\u{0CE6}-\u{0CEF}\u{0D66}-\u{0D6F}]+)\s*_{0,2}",
+        )
+        .unwrap()
+    });
+    re.replace_all(input, |caps: &regex::Captures| {
+        let idx_str = crate::refiner::fold_indic_digits(&caps[1]);
+        if let Ok(idx) = idx_str.parse::<usize>()
+            && let Some(tag) = masks.get(idx)
+        {
+            return tag.clone();
+        }
+        String::new()
+    })
+    .into_owned()
 }
 
 fn split_translate_chunks(trimmed: &str, max_chunk_chars: usize) -> Vec<String> {

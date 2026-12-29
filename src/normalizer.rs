@@ -34,7 +34,7 @@ fn re_tag_mask() -> &'static Regex {
 fn re_url() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"']*)?"#).unwrap()
+        Regex::new(r#"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"'<>]*)?"#).unwrap()
     })
 }
 
@@ -61,7 +61,7 @@ fn re_ifsc() -> &'static Regex {
 fn re_currency() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+        Regex::new(r"(?i)(?:₹\s*|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
             .unwrap()
     })
 }

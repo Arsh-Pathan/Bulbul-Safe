@@ -462,7 +462,7 @@ export default function DocsPage() {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-[#26293d] border-t-2 border-t-[#ffb086] bg-[#12141e] text-slate-100">
+          <div role="tabpanel" aria-label={CODE_TABS[codeTab].label} className="overflow-hidden rounded-2xl border border-[#26293d] border-t-2 border-t-[#ffb086] bg-[#12141e] text-slate-100">
             <div className="flex items-center justify-between gap-2 border-b border-[#26293d] bg-[#181a26] px-4 py-2.5 font-mono-code text-xs text-slate-300">
               <span>{CODE_TABS[codeTab].header}</span>
               <button

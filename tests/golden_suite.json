@@ -113,6 +113,72 @@
       "max_cer": 0.18
     },
     {
+      "id": "hi_indian_currency_and_date",
+      "category": "indic_tn",
+      "lang": "hi-IN",
+      "speaker": "shruti_hi_edtech",
+      "text": "डॉक्टर राव ने 14/08/2026 को ₹1,25,000 जमा किए। तापमान 38°C है और 12% छूट मिली।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.30,
+      "max_cer": 0.18
+    },
+    {
+      "id": "kn_native_reader",
+      "category": "multilingual",
+      "lang": "kn-IN",
+      "speaker": "suchitra_kn_narration",
+      "text": "ನಮಸ್ಕಾರ. ಇಂದು ನಾವು ಹೊಸ ಅಧ್ಯಾಯವನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ಕೇಳೋಣ.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "bn_native_reader",
+      "category": "multilingual",
+      "lang": "bn-IN",
+      "speaker": "arnab_bn_conversation",
+      "text": "নমস্কার। আজ আমরা একটি নতুন অধ্যায় স্পষ্টভাবে শুনব।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "pa_native_reader",
+      "category": "multilingual",
+      "lang": "pa-IN",
+      "speaker": "harpreet_pa_narration",
+      "text": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ। ਅੱਜ ਅਸੀਂ ਇੱਕ ਨਵਾਂ ਪਾਠ ਸਾਫ਼ ਤਰੀਕੇ ਨਾਲ ਸੁਣਾਂਗੇ।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.35,
+      "max_cer": 0.20
+    },
+    {
+      "id": "ml_fallback_reader",
+      "category": "routing",
+      "lang": "ml-IN",
+      "speaker": "roopa_hi_narration",
+      "text": "നമസ്കാരം. ഇന്ന് നമുക്ക് ഒരു പുതിയ അധ്യായം കേൾക്കാം.",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.45,
+      "max_cer": 0.25
+    },
+    {
+      "id": "od_fallback_reader",
+      "category": "routing",
+      "lang": "od-IN",
+      "speaker": "roopa_hi_narration",
+      "text": "ନମସ୍କାର। ଆଜି ଆମେ ଏକ ନୂଆ ଅଧ୍ୟାୟ ଶୁଣିବା।",
+      "pace": 1.0,
+      "loudness": 1.0,
+      "max_wer": 0.45,
+      "max_cer": 0.25
+    },
+    {
       "id": "en_shout_loudness_guard",
       "category": "acoustic",
       "lang": "en-IN",

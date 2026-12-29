@@ -34,7 +34,13 @@ fn make_sine_wav(freq_hz: f64, phase_shift: f64, amp: f64, sr: u32, secs: f64) -
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live = std::env::args().any(|a| a == "--live");
 
-    let san = sanitize_for_bulbul(STORY, &SanitizeOptions::default());
+    let san = sanitize_for_bulbul(
+        STORY,
+        &SanitizeOptions {
+            language_code: Some("hi-IN".into()),
+            ..Default::default()
+        },
+    );
     let chunks = chunk_text(
         &san.text,
         &ChunkOptions {

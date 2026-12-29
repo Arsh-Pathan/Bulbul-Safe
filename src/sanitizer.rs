@@ -428,6 +428,15 @@ fn attrs_look_like_html(attrs: &str) -> bool {
         "scoped",
         "seamless",
         "inert",
+        "contenteditable",
+        "draggable",
+        "popover",
+        "spellcheck",
+        "translate",
+        "allowfullscreen",
+        "default",
+        "formnovalidate",
+        "truespeed",
         "/",
     ];
     let trimmed = attrs.trim();
@@ -496,7 +505,10 @@ fn attrs_look_like_html(attrs: &str) -> bool {
             }
         } else {
             let lower = name.to_ascii_lowercase();
-            if !BOOL_ATTRS.contains(&lower.as_str()) {
+            if !lower.starts_with("data-")
+                && !lower.starts_with("aria-")
+                && !BOOL_ATTRS.contains(&lower.as_str())
+            {
                 return false;
             }
         }
@@ -582,7 +594,14 @@ fn decode_entities(input: &str, language_code: Option<&str>) -> (String, bool) {
             u32::from_str_radix(&caps[1], 16)
                 .ok()
                 .and_then(char::from_u32)
-                .map(|c| c.to_string())
+                .map(|c| {
+                    let code = c as u32;
+                    if (code < 0x20 && !matches!(code, 0x09 | 0x0A | 0x0D)) || code == 0x7F {
+                        " ".to_string()
+                    } else {
+                        c.to_string()
+                    }
+                })
                 .unwrap_or_else(|| caps[0].to_string())
         })
         .into_owned();
@@ -592,7 +611,14 @@ fn decode_entities(input: &str, language_code: Option<&str>) -> (String, bool) {
                 .parse::<u32>()
                 .ok()
                 .and_then(char::from_u32)
-                .map(|c| c.to_string())
+                .map(|c| {
+                    let code = c as u32;
+                    if (code < 0x20 && !matches!(code, 0x09 | 0x0A | 0x0D)) || code == 0x7F {
+                        " ".to_string()
+                    } else {
+                        c.to_string()
+                    }
+                })
                 .unwrap_or_else(|| caps[0].to_string())
         })
         .into_owned();
@@ -771,9 +797,51 @@ pub fn sanitize_for_bulbul(input: &str, opts: &SanitizeOptions) -> SanitizedText
     text = re_md_blockquote().replace_all(&text, "").into_owned();
     text = re_md_bold()
         .replace_all(&text, |caps: &regex::Captures| {
+            if let Some(code) = caps.get(3) {
+                // Neutralize Bulbul emotion, sound, or paren-direction tags inside inline code
+                // so stripping backticks cannot promote documentation examples into live directives.
+                let mut inner = re_angle_tag()
+                    .replace_all(code.as_str(), |tc: &regex::Captures| {
+                        let name = tc[2].to_lowercase();
+                        if VALID_EMOTION_TAGS.contains(&name.as_str())
+                            || map_emotion_alias(&name).is_some()
+                            || map_sound_alias(&name).is_some()
+                        {
+                            " ".to_string()
+                        } else {
+                            tc[0].to_string()
+                        }
+                    })
+                    .into_owned();
+                inner = re_bracket_tag()
+                    .replace_all(&inner, |bc: &regex::Captures| {
+                        let raw = bc[2].trim();
+                        let upper = raw.to_uppercase();
+                        let lower = raw.to_lowercase();
+                        if VALID_SOUND_TAGS.contains(&upper.as_str())
+                            || map_sound_alias(&lower).is_some()
+                            || is_likely_vocal_bracket(raw)
+                        {
+                            " ".to_string()
+                        } else {
+                            bc[0].to_string()
+                        }
+                    })
+                    .into_owned();
+                inner = re_paren_dir()
+                    .replace_all(&inner, |pc: &regex::Captures| {
+                        let key = pc[1].trim().to_lowercase();
+                        if map_paren_direction(&key).is_some() {
+                            " ".to_string()
+                        } else {
+                            pc[0].to_string()
+                        }
+                    })
+                    .into_owned();
+                return inner;
+            }
             caps.get(1)
                 .or_else(|| caps.get(2))
-                .or_else(|| caps.get(3))
                 .map(|m| m.as_str())
                 .unwrap_or("")
                 .to_string()
@@ -1203,5 +1271,29 @@ mod tests {
         assert!(hi.text.contains("रुपये"), "{}", hi.text);
         assert!(!hi.text.contains("Celsius"), "{}", hi.text);
         assert!(!hi.text.contains("rupees"), "{}", hi.text);
+    }
+
+    #[test]
+    fn neutralizes_inline_backtick_tags_html5_bool_attrs_and_control_entities() {
+        let bt = sanitize_for_bulbul(
+            "Use `<angry>` or `[LAUGH]` or `(whispering)` in prompts.",
+            &SanitizeOptions::default(),
+        );
+        assert!(!bt.text.contains("<angry>"), "{}", bt.text);
+        assert!(!bt.text.contains("[LAUGH]"), "{}", bt.text);
+        assert!(!bt.text.contains("<whisper>"), "{}", bt.text);
+
+        let html5 = sanitize_for_bulbul(
+            "<div data-foo><span aria-hidden contenteditable>Hello</span></div>",
+            &SanitizeOptions::default(),
+        );
+        assert!(!html5.text.contains("<div"), "{}", html5.text);
+        assert!(!html5.text.contains("<span"), "{}", html5.text);
+        assert!(html5.text.contains("Hello"), "{}", html5.text);
+
+        let ctrl = sanitize_for_bulbul("Hello&#00;World&#x07;!", &SanitizeOptions::default());
+        assert!(!ctrl.text.contains('\0'));
+        assert!(!ctrl.text.contains('\x07'));
+        assert!(ctrl.text.contains("Hello World"), "{}", ctrl.text);
     }
 }

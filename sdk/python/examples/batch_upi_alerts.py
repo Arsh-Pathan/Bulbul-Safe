@@ -32,9 +32,10 @@ async def main() -> None:
 
     cleaned_first = ""
     for idx, (label, raw) in enumerate(ALERTS, 1):
-        out = sanitize_for_bulbul(raw)
+        lang = "as-IN" if label == "Assamese" else "en-IN"
+        out = sanitize_for_bulbul(raw, language_code=lang)
         if idx == 1:
-            cleaned_first = out.text
+            cleaned_first = raw
         print(f"[{idx}] {label}")
         print(f"  RAW:   {raw}")
         print(f"  SAFE:  {out.text}")
@@ -56,14 +57,14 @@ async def main() -> None:
         print(f"  guard: {g}")
 
     if live:
-        client = BulbulSafeClient()
-        res = await client.speak(
-            cleaned_first,
-            SpeakOptions(language_code="en-IN", target_lufs=-16.0, use_crossfade=True),
-        )
-        out_path = Path("py_upi_alert.wav")
-        out_path.write_bytes(res.audio)
-        print(f"\nSynthesized {out_path} ({len(res.audio)} bytes, req_ids={res.request_ids})")
+        with BulbulSafeClient() as client:
+            res = await client.speak(
+                cleaned_first,
+                SpeakOptions(language_code="en-IN", target_lufs=-16.0, use_crossfade=True),
+            )
+            out_path = Path("py_upi_alert.wav")
+            out_path.write_bytes(res.audio)
+            print(f"\nSynthesized {out_path} ({len(res.audio)} bytes, req_ids={res.request_ids})")
     else:
         print("\nTip: pass --live (with SARVAM_API_KEY set) to synthesize alert #1.")
 

@@ -329,11 +329,11 @@ _VALID_BULBUL_TAG_SRC = r"</?(?:happy|sad|angry|fear|confused|lust|whisper|shout
 _EMBEDDED_TAG_RE = re.compile(_VALID_BULBUL_TAG_SRC)
 _TOKEN_RE = re.compile(rf"{_VALID_BULBUL_TAG_SRC}|\S+")
 
-_URL_RE = re.compile(r"""https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"']*)?""")
+_URL_RE = re.compile(r"""https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][^\s)"'<>]*)?""")
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _OTP_RE = re.compile(r"(?i)\b(OTP|PIN|code)\s*(is\s+)?(?::|-)?\s*([0-9]{4,8})\b")
 _IFSC_RE = re.compile(r"(?i)\b(IFSC(?:\s*code)?)\s*(is\s+)?(?::|-)?\s*([A-Z]{4}0[A-Z0-9]{6})\b")
-_CURRENCY_RE = re.compile(r"(?i)(?:₹|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
+_CURRENCY_RE = re.compile(r"(?i)(?:₹\s*|\bRs\.\s*|\bRs\s+|\bINR\s+)([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)(?:\s*(Cr|crore|crores|L|lakh|lakhs|K)\b)?")
 _DATE_RE = re.compile(r"\b([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})\b")
 _PERCENT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
 _ABBREV_RE = re.compile(r"\b(Dr|Mr|Mrs|Ms|Prof)\.(?:(\s+)|([!?]|$))|(\bkm/hr\b|\bmg/dl\b|\be\.g\.|\bi\.e\.)")
@@ -512,6 +512,7 @@ class SpeakOptions:
     target_lufs: Optional[float] = None
     normalize_headroom: bool = True
     headroom_ceiling_dbfs: float = -0.8
+    enable_preprocessing: Optional[bool] = None
 
 
 @dataclass
@@ -898,6 +899,7 @@ def sanitize_for_bulbul(
     text = re.sub(r"(?i)&amp;", amp_word, text)
     text = re.sub(r"(?i)&nbsp;", " ", text)
     text = html.unescape(text)
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
     if text != before:
         _push_event(events, "decode_html_entities", "HTML entities")
 
@@ -928,7 +930,33 @@ def sanitize_for_bulbul(
     text = _MD_LINK_RE.sub(r"\1", text)
     text = _MD_HEADING_RE.sub("", text)
     text = _MD_BLOCKQUOTE_RE.sub("", text)
-    text = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or m.group(3) or "", text)
+    def _md_bold_sub(m: re.Match[str]) -> str:
+        code = m.group(3)
+        if code is not None:
+            def _strip_code_angle(tc: re.Match[str]) -> str:
+                nm = tc.group(2).lower()
+                if nm in VALID_EMOTION_TAGS or nm in _EMOTION_ALIASES or nm in _SOUND_ALIASES:
+                    return " "
+                return tc.group(0)
+
+            def _strip_code_bracket(bc: re.Match[str]) -> str:
+                raw = bc.group(2).strip()
+                if raw.upper() in VALID_SOUND_TAGS or raw.lower() in _SOUND_ALIASES or raw.lower() in _VOCAL_BRACKETS:
+                    return " "
+                return bc.group(0)
+
+            def _strip_code_paren(pc: re.Match[str]) -> str:
+                if pc.group(1).strip().lower() in _PAREN_DIRECTIONS:
+                    return " "
+                return pc.group(0)
+
+            inner = _ANGLE_TAG_RE.sub(_strip_code_angle, code)
+            inner = _BRACKET_TAG_RE.sub(_strip_code_bracket, inner)
+            inner = _PAREN_DIR_RE.sub(_strip_code_paren, inner)
+            return inner
+        return m.group(1) or m.group(2) or ""
+
+    text = _MD_BOLD_RE.sub(_md_bold_sub, text)
     def _dunder_sub(m: re.Match[str]) -> str:
         inner = m.group(2)
         if " " not in inner and all(ch.islower() or ch.isdigit() for ch in inner):
@@ -982,7 +1010,9 @@ def sanitize_for_bulbul(
             "disabled", "hidden", "controls", "async", "defer", "readonly", "required",
             "checked", "selected", "multiple", "open", "autoplay", "loop", "muted",
             "playsinline", "novalidate", "autofocus", "crossorigin", "nomodule", "reversed",
-            "ismap", "itemscope", "scoped", "seamless", "inert", "/",
+            "ismap", "itemscope", "scoped", "seamless", "inert", "contenteditable",
+            "draggable", "popover", "spellcheck", "translate", "allowfullscreen",
+            "default", "formnovalidate", "truespeed", "/",
         }
         looks_like_markup = (not attrs) or (attrs == "/")
         if not looks_like_markup:
@@ -991,7 +1021,7 @@ def sanitize_for_bulbul(
                 r"""(?:[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?(?:\s+|$))+""",
                 clean_attrs,
             )) and all(
-                "=" in part or part.lower() in bool_attrs
+                "=" in part or part.lower() in bool_attrs or part.lower().startswith(("data-", "aria-"))
                 for part in re.findall(r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""", clean_attrs)
             )
         if looks_like_markup and (
@@ -1074,10 +1104,13 @@ def sanitize_for_bulbul(
 
 
 def _is_abbrev_dot(buf: str) -> bool:
-    last = buf.rstrip(".").split()[-1].lstrip("(\"'") if buf.rstrip(".").split() else ""
+    stripped = buf.rstrip("\"'\u201D\u2019)").rstrip(".")
+    last = stripped.split()[-1].lstrip("(\"'") if stripped.split() else ""
     if not last:
         return False
     if last.isdigit() and len(last) <= 2:
+        return True
+    if len(last) == 1 and last.isascii() and last.isupper():
         return True
     return last.lower() in _ABBREV_WORDS
 
@@ -1095,7 +1128,7 @@ def _is_grapheme_extender(ch: str) -> bool:
         or 0x09BE <= o <= 0x09CD
         or o == 0x09D7
         or 0x09E2 <= o <= 0x09E3
-        or 0x0A01 <= o <= 0x0D7F and ch in "\u0A01\u0A02\u0A03\u0A3C\u0A3E\u0A3F\u0A40\u0A41\u0A42\u0A47\u0A48\u0A4B\u0A4C\u0A4D\u0A70\u0A71\u0A81\u0A82\u0A83\u0ABC\u0ABE\u0ABF\u0AC0\u0AC1\u0AC2\u0AC3\u0AC4\u0AC5\u0AC7\u0AC8\u0AC9\u0ACB\u0ACC\u0ACD\u0B01\u0B02\u0B03\u0B3C\u0B3E\u0B3F\u0B40\u0B41\u0B42\u0B43\u0B44\u0B47\u0B48\u0B4B\u0B4C\u0B4D\u0B56\u0B57\u0B82\u0BBE\u0BBF\u0BC0\u0BC1\u0BC2\u0BC6\u0BC7\u0BC8\u0BCA\u0BCB\u0BCC\u0BCD\u0BD7\u0C00\u0C01\u0C02\u0C03\u0C04\u0C3E\u0C3F\u0C40\u0C41\u0C42\u0C43\u0C44\u0C46\u0C47\u0C48\u0C4A\u0C4B\u0C4C\u0C4D\u0C55\u0C56\u0C81\u0C82\u0C83\u0CBC\u0CBE\u0CBF\u0CC0\u0CC1\u0CC2\u0CC3\u0CC4\u0CC6\u0CC7\u0CC8\u0CCA\u0CCB\u0CCC\u0CCD\u0CD5\u0CD6\u0D00\u0D01\u0D02\u0D03\u0D3E\u0D3F\u0D40\u0D41\u0D42\u0D43\u0D44\u0D46\u0D47\u0D48\u0D4A\u0D4B\u0D4C\u0D4D\u0D57"
+        or 0x0A01 <= o <= 0x0D7F and ch in "\u0A01\u0A02\u0A03\u0A3C\u0A3E\u0A3F\u0A40\u0A41\u0A42\u0A47\u0A48\u0A4B\u0A4C\u0A4D\u0A70\u0A71\u0A81\u0A82\u0A83\u0ABC\u0ABE\u0ABF\u0AC0\u0AC1\u0AC2\u0AC3\u0AC4\u0AC5\u0AC7\u0AC8\u0AC9\u0ACB\u0ACC\u0ACD\u0AE2\u0AE3\u0B01\u0B02\u0B03\u0B3C\u0B3E\u0B3F\u0B40\u0B41\u0B42\u0B43\u0B44\u0B47\u0B48\u0B4B\u0B4C\u0B4D\u0B55\u0B56\u0B57\u0B62\u0B63\u0B82\u0BBE\u0BBF\u0BC0\u0BC1\u0BC2\u0BC6\u0BC7\u0BC8\u0BCA\u0BCB\u0BCC\u0BCD\u0BD7\u0C00\u0C01\u0C02\u0C03\u0C04\u0C3E\u0C3F\u0C40\u0C41\u0C42\u0C43\u0C44\u0C46\u0C47\u0C48\u0C4A\u0C4B\u0C4C\u0C4D\u0C55\u0C56\u0C62\u0C63\u0C81\u0C82\u0C83\u0CBC\u0CBE\u0CBF\u0CC0\u0CC1\u0CC2\u0CC3\u0CC4\u0CC6\u0CC7\u0CC8\u0CCA\u0CCB\u0CCC\u0CCD\u0CD5\u0CD6\u0CE2\u0CE3\u0D00\u0D01\u0D02\u0D03\u0D3B\u0D3C\u0D3E\u0D3F\u0D40\u0D41\u0D42\u0D43\u0D44\u0D46\u0D47\u0D48\u0D4A\u0D4B\u0D4C\u0D4D\u0D57\u0D62\u0D63"
         or ch in "\u200C\u200D\uFE0E\uFE0F"
     )
 
@@ -1158,11 +1191,16 @@ def _split_by_tokens(unit: str, limit: int, final_b: str) -> List[Tuple[str, str
 def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -> List[TextChunk]:
     """Unicode-safe sentence/clause/token splitter with tag-reserve and emotion stack."""
     cap = max(60, min(2450, max_chars))
-    tag_reserve = 24 if carry_emotion else 0
-    eff = max(40, cap - tag_reserve)
+    tag_reserve = 28 if carry_emotion else 0
+    eff = max(32, cap - tag_reserve)
 
     units: List[Tuple[str, str]] = []
-    paragraphs = [p.strip() for p in text.splitlines() if p.strip()]
+    norm_text = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [
+        " ".join(ln.strip() for ln in block.split("\n") if ln.strip())
+        for block in norm_text.split("\n\n")
+    ]
+    paragraphs = [p for p in paragraphs if p]
     for pi, para in enumerate(paragraphs):
         buf = ""
         i = 0
@@ -1170,11 +1208,12 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
             c = para[i]
             buf += c
             if c in ".!?।॥۔":
+                dot_idx = i
                 while i + 1 < len(para) and para[i + 1] in "\"'\u201D\u2019)":
                     i += 1
                     buf += para[i]
                 next_ok = (i + 1 >= len(para)) or para[i + 1].isspace()
-                is_dec = c == "." and i > 0 and i + 1 < len(para) and para[i - 1].isdigit() and para[i + 1].isdigit()
+                is_dec = c == "." and dot_idx > 0 and i + 1 < len(para) and para[dot_idx - 1].isdigit() and para[i + 1].isdigit()
                 if next_ok and not is_dec and not (c == "." and _is_abbrev_dot(buf)):
                     if buf.strip():
                         units.append((buf.strip(), "sentence"))
@@ -1248,12 +1287,19 @@ def chunk_text(text: str, *, max_chars: int = 440, carry_emotion: bool = True) -
                 out[-1].boundary = "paragraph"
             continue
 
-        lead_m = tag_re.match(raw)
+        working_raw = raw
+        if carry_emotion and stack:
+            close_tok = f"</{stack[-1]}>"
+            stripped_raw = working_raw.lstrip()
+            if stripped_raw.startswith(close_tok):
+                stack.pop()
+                working_raw = stripped_raw[len(close_tok):].lstrip()
+
+        lead_m = tag_re.match(working_raw)
         leading = lead_m.group(2).lower() if (lead_m and lead_m.group(1) != "/" and lead_m.group(2).lower() in VALID_EMOTION_TAGS) else None
-        is_closing_active = bool(stack and raw.lstrip().startswith(f"</{stack[-1]}>"))
-        chunk = (f"<{stack[-1]}>" + raw.lstrip()) if (carry_emotion and not leading and stack and not is_closing_active) else raw
+        chunk = (f"<{stack[-1]}>" + working_raw.lstrip()) if (carry_emotion and not leading and stack) else working_raw
         label_emo = leading or (stack[-1] if stack else "neutral")
-        for m in tag_re.finditer(raw):
+        for m in tag_re.finditer(working_raw):
             tg = m.group(2).lower()
             if tg in VALID_EMOTION_TAGS:
                 if m.group(1) == "/":
@@ -1288,7 +1334,7 @@ def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
     def _norm(s: str) -> str:
         folded = _fold_indic_digits(s)
         no_html = re.sub(r"</?[A-Za-z][A-Za-z0-9_:-]*[^>]*>", " ", folded)
-        t = re.sub(r"[.,!?;:\"'()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
+        t = re.sub(r"[.,!?;:\"'‘’“”()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(no_html))
         return " ".join(w.lower() for w in t.split())
 
     rn, hn = _norm(reference), _norm(hypothesis)
@@ -1302,6 +1348,24 @@ def compute_wer_cer(reference: str, hypothesis: str) -> WerCerMetrics:
         ref_chars=len(rc), char_errors=ce,
         cer=round(ce / max(1, len(rc)), 4),
     )
+
+
+def detect_repetition_loops(reference: str, hypothesis: str) -> List[str]:
+    """Detect repeated 3-gram phrases appearing >=3 times in hypothesis but <2 times in reference."""
+    def _ngrams(s: str, n: int = 3) -> Dict[Tuple[str, ...], int]:
+        cleaned = re.sub(r"[.,!?;:\"'‘’“”()\[\]<>।॥۔\-—–]", " ", strip_bulbul_tags(s))
+        words = [w.lower() for w in cleaned.split()]
+        counts: Dict[Tuple[str, ...], int] = {}
+        if len(words) < n:
+            return counts
+        for i in range(len(words) - n + 1):
+            g = tuple(words[i : i + n])
+            counts[g] = counts.get(g, 0) + 1
+        return counts
+
+    ref_g = _ngrams(reference, 3)
+    hyp_g = _ngrams(hypothesis, 3)
+    return sorted(" ".join(g) for g, c in hyp_g.items() if c >= 3 and ref_g.get(g, 0) < 2)
 
 
 def check_duration_anomaly(text: str, duration_ms: float, pace: float = 1.0, is_indic: bool = False) -> DurationAnomaly:
@@ -1612,9 +1676,42 @@ class _HttpPool:
                     raise
         raise OSError("connection reset")
 
+    def post_json_stream(
+        self,
+        path: str,
+        headers: Dict[str, str],
+        body: bytes,
+        on_chunk: object,
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        full_path = f"{self.base_path}{path}"
+        for attempt in range(2):
+            conn = self._conn()
+            emitted = False
+            try:
+                conn.request("POST", full_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                chunks: List[bytes] = []
+                if 200 <= resp.status < 300:
+                    while True:
+                        part = resp.read(4096)
+                        if not part:
+                            break
+                        emitted = True
+                        chunks.append(part)
+                        if callable(on_chunk):
+                            on_chunk(part)
+                    return resp.status, hdrs, b"".join(chunks)
+                return resp.status, hdrs, resp.read()
+            except (http.client.HTTPException, ConnectionResetError, BrokenPipeError):
+                self._reset()
+                if attempt == 1 or emitted:
+                    raise
+        raise OSError("connection reset")
+
 
 class BulbulSafeClient:
-    """Async guarded client with AIMD concurrency, shared cooldown, circuit breaker, and real streaming."""
+    """Async guarded client with AIMD concurrency, shared cooldown, circuit breaker, and incremental streaming."""
 
     def __init__(
         self,
@@ -1626,6 +1723,7 @@ class BulbulSafeClient:
         timeout: float = 90.0,
         max_safe_loudness: float = 1.5,
         clamp_loudness: bool = True,
+        aimd_target_rtt_ms: float = 2500.0,
         circuit_window: int = 20,
         circuit_failure_rate: float = 0.5,
         circuit_cooldown_sec: float = 15.0,
@@ -1639,6 +1737,7 @@ class BulbulSafeClient:
         self.timeout = timeout
         self.max_safe_loudness = max_safe_loudness
         self.clamp_loudness = clamp_loudness
+        self.aimd_target_rtt_ms = aimd_target_rtt_ms
         self._pool = _HttpPool(self.base_url, timeout)
 
         # Lazily initialize loop-bound asyncio primitives for Python 3.9 compatibility.
@@ -1743,6 +1842,8 @@ class BulbulSafeClient:
         }
         if opts.mode == "stream" and opts.output_audio_bitrate:
             payload["output_audio_bitrate"] = opts.output_audio_bitrate
+        if opts.enable_preprocessing is not None:
+            payload["enable_preprocessing"] = bool(opts.enable_preprocessing)
         if dict_id:
             payload["dict_id"] = dict_id
         return payload, guards
@@ -1785,7 +1886,7 @@ class BulbulSafeClient:
                 self._half_open_in_flight = False
             cond.notify_all()
 
-    async def _record_success(self, epoch: int) -> None:
+    async def _record_success(self, epoch: int, rtt_ms: float = 0.0) -> None:
         cond = self._get_cond()
         async with cond:
             if epoch != self._circuit_epoch:
@@ -1796,10 +1897,13 @@ class BulbulSafeClient:
                 if self._half_open_ok >= 2:
                     self._circuit_state = "closed"
                     self._outcomes.clear()
-            self._good_streak += 1
-            if self._good_streak >= self._limit:
+            if rtt_ms <= self.aimd_target_rtt_ms:
+                self._good_streak += 1
+                if self._good_streak >= self._limit:
+                    self._good_streak = 0
+                    self._limit = min(self.max_in_flight, self._limit + 1)
+            else:
                 self._good_streak = 0
-                self._limit = min(self.max_in_flight, self._limit + 1)
 
     async def _record_rate_limit(self, wait_s: float) -> None:
         cond = self._get_cond()
@@ -1830,6 +1934,7 @@ class BulbulSafeClient:
         self,
         text: str,
         opts: SpeakOptions,
+        on_chunk: Optional[object] = None,
     ) -> Tuple[bytes, Optional[str], List[str], List[str], int]:
         payload, guards = self.prepare_request(text, opts)
         path = "/text-to-speech/stream" if opts.mode == "stream" else "/text-to-speech"
@@ -1840,8 +1945,16 @@ class BulbulSafeClient:
             epoch = await self._acquire()
             sleep_after = 0.0
             try:
+                req_t0 = time.monotonic()
                 try:
-                    status, hdrs, raw_data = await asyncio.to_thread(self._pool.post_json, path, headers, body_bytes)
+                    if opts.mode == "stream" and callable(on_chunk):
+                        status, hdrs, raw_data = await asyncio.to_thread(
+                            self._pool.post_json_stream, path, headers, body_bytes, on_chunk
+                        )
+                    else:
+                        status, hdrs, raw_data = await asyncio.to_thread(
+                            self._pool.post_json, path, headers, body_bytes
+                        )
                 except (TimeoutError, OSError, http.client.HTTPException):
                     await self._record_failure(epoch)
                     if attempt < self.max_retries:
@@ -1849,6 +1962,7 @@ class BulbulSafeClient:
                     else:
                         raise
                 else:
+                    rtt_ms = (time.monotonic() - req_t0) * 1000.0
                     if status in (429, 502, 503, 504) and attempt < self.max_retries:
                         ra = parse_retry_after(hdrs.get("retry-after", ""))
                         wait_s = ra if ra is not None else random.uniform(0.2, min(10.0, 0.5 * (2**attempt)))
@@ -1858,11 +1972,13 @@ class BulbulSafeClient:
                             await self._record_failure(epoch)
                         sleep_after = wait_s
                     elif status < 200 or status >= 300:
-                        if status >= 500 or status == 429:
+                        if status == 429:
+                            await self._record_rate_limit(2.0)
+                        elif status >= 500:
                             await self._record_failure(epoch)
                         raise BulbulAPIError(status, raw_data.decode("utf-8", errors="replace")[:260])
                     else:
-                        await self._record_success(epoch)
+                        await self._record_success(epoch, rtt_ms)
                         if opts.mode == "stream":
                             rid = hdrs.get("x-request-id")
                             w_raw = hdrs.get("x-tts-warnings", "")
@@ -1886,8 +2002,22 @@ class BulbulSafeClient:
                 await asyncio.sleep(sleep_after)
         raise BulbulAPIError(503, "exhausted retries")
 
+    async def synthesize_stream_with_callback(
+        self,
+        text: str,
+        opts: SpeakOptions,
+        on_chunk: object,
+    ) -> Tuple[bytes, Optional[str], List[str], List[str], int]:
+        """Stream `/text-to-speech/stream` incrementally in 4 KiB chunks."""
+        stream_opts = SpeakOptions(**{**opts.__dict__, "mode": "stream"})
+        return await self._synthesize_chunk(text, stream_opts, on_chunk=on_chunk)
+
     async def speak(self, long_text: str, opts: Optional[SpeakOptions] = None) -> SpeakResult:
         opts = opts or SpeakOptions()
+        if opts.target_lufs is not None and not math.isfinite(opts.target_lufs):
+            raise ValueError("target_lufs must be a finite number")
+        if not math.isfinite(opts.headroom_ceiling_dbfs) or opts.headroom_ceiling_dbfs <= -96.0:
+            raise ValueError("headroom_ceiling_dbfs must be finite and > -96.0")
         t0 = time.monotonic()
         sanitized = sanitize_for_bulbul(
             long_text,

@@ -130,17 +130,22 @@ pub(crate) fn encode_wav_header(
     Ok(out)
 }
 
-/// Encode normalized floating-point samples (`-1.0..=1.0`) as a 16-bit PCM WAV buffer.
-pub fn encode_wav_pcm16(sr: u32, ch: u16, samples: &[f64]) -> Vec<u8> {
-    let pcm_len = samples.len() * 2;
-    let header = encode_wav_header(sr.max(1), ch.max(1), 16, pcm_len).expect("valid wav size");
+/// Fallible variant of [`encode_wav_pcm16`] that checks byte-size and header bounds.
+pub fn try_encode_wav_pcm16(sr: u32, ch: u16, samples: &[f64]) -> Result<Vec<u8>, WavError> {
+    let pcm_len = samples.len().checked_mul(2).ok_or(WavError::SizeOverflow)?;
+    let header = encode_wav_header(sr.max(1), ch.max(1), 16, pcm_len)?;
     let mut out = Vec::with_capacity(44 + pcm_len);
     out.extend_from_slice(&header);
     for &s in samples {
         let clamped = (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
         out.extend_from_slice(&clamped.to_le_bytes());
     }
-    out
+    Ok(out)
+}
+
+/// Encode normalized floating-point samples (`-1.0..=1.0`) as a 16-bit PCM WAV buffer.
+pub fn encode_wav_pcm16(sr: u32, ch: u16, samples: &[f64]) -> Vec<u8> {
+    try_encode_wav_pcm16(sr, ch, samples).expect("valid wav size")
 }
 
 pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
@@ -176,7 +181,10 @@ pub fn parse_wav(buf: &[u8]) -> Result<ParsedWav<'_>, WavError> {
         buf[fmt_pos + 15],
     ]);
     let bits_per_sample = u16::from_le_bytes([buf[fmt_pos + 22], buf[fmt_pos + 23]]);
-    if num_channels == 0 || sample_rate == 0 {
+    if !(1..=8).contains(&num_channels)
+        || !(4_000..=384_000).contains(&sample_rate)
+        || sample_rate.checked_mul((num_channels as u32) * 2).is_none()
+    {
         return Err(WavError::MalformedHeader);
     }
     if bits_per_sample != 16 {
@@ -355,8 +363,14 @@ pub fn stitch_wav_buffers(chunks: &[Vec<u8>], pause_sec: f64) -> Result<Vec<u8>,
         .checked_add(gap_total)
         .ok_or(WavError::SizeOverflow)?;
 
+    const MAX_STITCH_PCM_BYTES: usize = 200_000_000;
+    if total_pcm > MAX_STITCH_PCM_BYTES {
+        return Err(WavError::SizeOverflow);
+    }
+    let header = encode_wav_header(sr, ch, bps, total_pcm)?;
+
     let mut out = Vec::with_capacity(44 + total_pcm);
-    out.extend_from_slice(&encode_wav_header(sr, ch, bps, total_pcm)?);
+    out.extend_from_slice(&header);
 
     let silence = vec![0u8; pause_bytes];
     for (i, p) in parsed_list.iter().enumerate() {
@@ -471,5 +485,22 @@ mod tests {
         let a = make_wav(&[100, 200], 22050);
         let b = make_wav(&[300, 400], 22050);
         assert!(stitch_wav_buffers(&[a, b], f64::INFINITY).is_ok());
+    }
+
+    #[test]
+    fn rejects_extreme_sample_rate_and_channel_headers() {
+        let mut huge_sr = make_wav(&[100, 200], 22050);
+        huge_sr[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            parse_wav(&huge_sr),
+            Err(WavError::MalformedHeader)
+        ));
+
+        let mut huge_ch = make_wav(&[100, 200], 22050);
+        huge_ch[22..24].copy_from_slice(&16u16.to_le_bytes());
+        assert!(matches!(
+            parse_wav(&huge_ch),
+            Err(WavError::MalformedHeader)
+        ));
     }
 }

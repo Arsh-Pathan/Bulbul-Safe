@@ -52,7 +52,7 @@ export default function DemoPage() {
         transition={{ duration: 0.38, delay: 0.05 }}
         className="mt-8 flex flex-col gap-5"
       >
-        <div className="overflow-hidden rounded-3xl border border-[#26293d] bg-[#0d0f18] shadow-xl">
+        <div className="relative z-0 overflow-hidden rounded-3xl border border-[#26293d] bg-[#0d0f18] shadow-xl">
           <iframe
             key={`${active}-${autoPlay}`}
             src={embedSrc}

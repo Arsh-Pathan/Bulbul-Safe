@@ -109,10 +109,11 @@ export interface AuditEvidence {
 }
 
 export function b64ToBlobUrl(b64: string, mime: string): string {
+  const safeMime = mime && mime.startsWith("audio/") ? mime : "audio/wav";
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  return URL.createObjectURL(new Blob([bytes], { type: safeMime }));
 }
 
 export function collectRequestIds(

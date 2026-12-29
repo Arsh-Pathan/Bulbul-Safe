@@ -1,6 +1,6 @@
 # Python Companion SDK Guide
 
-[`sdk/python/bulbul_safe.py`](../sdk/python/bulbul_safe.py) is a single-file, zero-dependency implementation using only the Python standard library (`http.client`, `asyncio`, `re`, `wave`, `struct`, `math`, `ssl`).
+[`sdk/python/bulbul_safe.py`](../sdk/python/bulbul_safe.py) is a single-file, zero-dependency implementation using only the Python standard library (`http.client`, `asyncio`, `re`, `wave`, `struct`, `math`, `threading`, `urllib.parse`).
 
 ## Installation
 
@@ -23,7 +23,7 @@ Or vendor `sdk/python/bulbul_safe.py` directly into your project.
 | Punctuation-aware pauses, `pause_override_sec`, AIMD limiter, RFC 9110 `Retry-After` | Matching |
 | 3-state circuit breaker (`CircuitOpenError`), lazy `asyncio.Lock`/`Condition` (Python 3.9+) | Matching |
 | Indic-digit-folded `compute_wer_cer` | Matching (`fixtures/parity.json`) |
-| Persistent `http.client` pooling, `/text-to-speech/stream` endpoint mode (`SpeakOptions(mode="stream")`) | Matching (buffered response body) |
+| Persistent `http.client` pooling, `enable_preprocessing`, `detect_repetition_loops`, RTT-gated AIMD, and incremental streaming (`synthesize_stream_with_callback`) | Matching |
 | Acoustic DSP (`check_duration_anomaly`, Hann crossfade, LUFS) | Partial: Python computes ungated K-weighted LUFS and skips 4x dBTP, `-52 dBFS` trim, zero-crossing alignment, TPDF dither, and `active_speech_ratio` checks (full pipeline lives in Rust) |
 
 ## Typed Exceptions

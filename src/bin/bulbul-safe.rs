@@ -25,15 +25,15 @@ fn print_help() {
 
 USAGE:
   bulbul-safe speak (<file> | - | --text "...") --out chapter.wav [options]
-  bulbul-safe eval --suite tests/golden_suite.json [--asr-verify] [--out-dir reports] [--compare baseline.json] [--fail-on-regression] [--base-url URL]
+  bulbul-safe eval --suite tests/golden_suite.json [--asr-verify] [--out-dir reports] [--compare baseline.json] [--fail-on-regression] [--base-url URL] [--json]
   bulbul-safe bench --text "sample" [--concurrency 1,2,4] [--runs 4] [--mode rest|stream] [--base-url URL] [--json]
   bulbul-safe audit [--out audit-evidence.json] [--base-url URL] [--save-audio DIR]
   bulbul-safe batch <input_dir> --out <output_dir> [--lang en-IN] [--speaker ID] [--pace 1.0] [--json]
-  bulbul-safe parse <file.pdf|.png|.jpg|.webp> [--lang en-IN] [--out extracted.txt]
+  bulbul-safe parse <file.pdf|.png|.jpg|.webp> [--lang en-IN] [--out extracted.txt] [--base-url URL] [--json]
   bulbul-safe voices [--lang mr] [--domain narration] [--search shubh] [--json]
   bulbul-safe sync-voices [--base-url URL] [--json]
   bulbul-safe sanitize ("<text>" | --text "...") [--lang en-IN] [--no-normalize] [--no-stem] [--strip-tags] [--json]
-  bulbul-safe refine ("<text>" | --text "..." | <file> | -) [--mode clean-ocr|spoken|hinglish|table-to-prose] [--lang en-IN] [--json]
+  bulbul-safe refine ("<text>" | --text "..." | <file> | -) [--mode clean-ocr|spoken|hinglish|table-to-prose] [--lang en-IN] [--no-strict-numbers] [--json]
 
 SPEAK OPTIONS:
   --lang CODE          Source language (default: en-IN)
@@ -48,9 +48,10 @@ SPEAK OPTIONS:
   --pitch F            Pitch shift -0.5..0.5 (default: 0.0)
   --loudness F         Loudness 0.1..2.5 (default: 1.0; clamped <=1.5 by default)
   --max-chars N        Max chars per chunk (default: 440)
-  --pause-sec F        Fixed silence gap override (0 uses punctuation-aware pauses)
+  --pause-sec F        Fixed silence gap override (0 = 15 ms Hann crossfade; omit for punctuation-aware pauses)
   --target-lufs F      Optional BS.1770-4 loudness target (e.g. -16.0 or -18.0)
   --dict-id ID         Pronunciation dictionary ID (p_...)
+  --base-url URL       Override API base URL
   --no-crossfade       Use fixed silence concatenation instead of Hann crossfade
   --no-headroom        Disable output headroom ceiling
   --no-normalize       Disable Indic/INR/date/OTP text normalization
@@ -572,6 +573,7 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
                     let asr_lang = Some(case.lang.as_str());
                     let asr_mode = if case.id.contains("hinglish")
                         || case.category.eq_ignore_ascii_case("hinglish")
+                        || case.category.eq_ignore_ascii_case("code_mix")
                     {
                         Some("codemix")
                     } else {
@@ -588,7 +590,12 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
                         .await
                     {
                         Ok(tr) => {
-                            let metrics = compute_wer_cer(&res.sanitized_text, &tr.transcript);
+                            let norm_hyp = bulbul_safe::normalize_indic_text_for_lang(
+                                &tr.transcript,
+                                Some(&case.lang),
+                            )
+                            .text;
+                            let metrics = compute_wer_cer(&res.sanitized_text, &norm_hyp);
                             loops = detect_repetition_loops(&res.sanitized_text, &tr.transcript);
                             if metrics.wer > case.max_wer {
                                 failures.push(format!(
@@ -704,7 +711,7 @@ async fn run_eval(flags: &HashMap<String, String>, bools: &HashSet<String>) {
         latency_p95_ms: percentile(&lats, 0.95),
         rtf_p50: percentile(&rtfs, 0.50),
         rtf_p95: percentile(&rtfs, 0.95),
-        max_true_peak_dbtp: if max_tp <= -119.0 { 0.0 } else { max_tp },
+        max_true_peak_dbtp: max_tp,
         total_raw_clipped,
         wer_p95: (!wers.is_empty()).then(|| percentile(&wers, 0.95)),
         results,
@@ -908,7 +915,11 @@ async fn run_bench(flags: &HashMap<String, String>, as_json: bool) {
 
 async fn run_sync_voices(flags: &HashMap<String, String>, as_json: bool) {
     let cfg = build_config(flags.get("base-url").map(String::as_str));
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
     let resp = http
         .post(format!("{}/text-to-speech", cfg.base_url))
         .header("api-subscription-key", &cfg.api_key)
@@ -922,7 +933,18 @@ async fn run_sync_voices(flags: &HashMap<String, String>, as_json: bool) {
         .send()
         .await;
     let body = match resp {
-        Ok(r) => r.text().await.unwrap_or_default(),
+        Ok(r) => {
+            let status = r.status().as_u16();
+            let text = r.text().await.unwrap_or_default();
+            if status == 401 || status == 403 || status >= 500 {
+                eprintln!(
+                    "sync-voices HTTP {status}: {}",
+                    text.chars().take(260).collect::<String>()
+                );
+                process::exit(1);
+            }
+            text
+        }
         Err(e) => {
             eprintln!("sync-voices failed: {e}");
             process::exit(1);
@@ -1599,13 +1621,18 @@ async fn main() {
                 .get("translate")
                 .cloned()
                 .unwrap_or_else(|| src_lang.clone());
+            let sanitize_lang = if dry_run && flags.contains_key("translate") {
+                src_lang.clone()
+            } else {
+                target_lang.clone()
+            };
             let sanitize_opts = SanitizeOptions {
                 enabled: !bools.contains("no-sanitize"),
                 map_aliases: !bools.contains("no-sanitize"),
                 normalize_textbook: !bools.contains("no-sanitize"),
                 normalize_indic: !bools.contains("no-normalize") && !bools.contains("no-sanitize"),
                 strip_all_tags: false,
-                language_code: Some(target_lang.clone()),
+                language_code: Some(sanitize_lang),
             };
 
             let model_name = flags
@@ -1668,15 +1695,33 @@ async fn main() {
             if let Some(tl) = flags.get("translate")
                 && tl != &src_lang
             {
-                let companion =
-                    SarvamCompanionClient::with_base_url(&cfg.api_key, &cfg.base_url).unwrap();
-                text = companion
-                    .translate_with_style(&text, &src_lang, tl, style)
-                    .await
-                    .unwrap_or_else(|e| {
-                        eprintln!("Translation failed: {e}");
-                        process::exit(1);
-                    });
+                let pre_clean = if bools.contains("no-sanitize") {
+                    text.clone()
+                } else {
+                    sanitize_for_bulbul(
+                        &text,
+                        &SanitizeOptions {
+                            enabled: true,
+                            map_aliases: true,
+                            normalize_textbook: false,
+                            normalize_indic: false,
+                            strip_all_tags: false,
+                            language_code: Some(src_lang.clone()),
+                        },
+                    )
+                    .text
+                };
+                if !pre_clean.trim().is_empty() {
+                    let companion =
+                        SarvamCompanionClient::with_base_url(&cfg.api_key, &cfg.base_url).unwrap();
+                    text = companion
+                        .translate_with_style(&pre_clean, &src_lang, tl, style)
+                        .await
+                        .unwrap_or_else(|e| {
+                            eprintln!("Translation failed: {e}");
+                            process::exit(1);
+                        });
+                }
             }
 
             let out_path_raw = flags

@@ -282,6 +282,41 @@ class TestBulbulSafeParity(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_day5_qa_parity_guards(self):
+        # enable_preprocessing forwarded only when explicitly set
+        c = bs.BulbulSafeClient("mock")
+        p1, _ = c.prepare_request("hi", bs.SpeakOptions(enable_preprocessing=True))
+        self.assertIs(p1.get("enable_preprocessing"), True)
+        p2, _ = c.prepare_request("hi", bs.SpeakOptions())
+        self.assertNotIn("enable_preprocessing", p2)
+
+        # Inline backtick tags neutralized, HTML5 data-*/aria-* stripped
+        bt = bs.sanitize_for_bulbul("Use `<angry>` or `[LAUGH]` or `(whispering)`.")
+        self.assertNotIn("<angry>", bt.text)
+        self.assertNotIn("[LAUGH]", bt.text)
+        self.assertNotIn("<whisper>", bt.text)
+        html5 = bs.sanitize_for_bulbul("<div data-foo><span aria-hidden>Hi</span></div>")
+        self.assertNotIn("<div", html5.text)
+        self.assertNotIn("<span", html5.text)
+        self.assertIn("Hi", html5.text)
+
+        # Soft-wrapped single newlines stay in one chunk; initials preserved
+        wrapped = bs.chunk_text("Line one\nof the same paragraph.\nLine three.", max_chars=440)
+        self.assertEqual(len(wrapped), 1)
+        initials = bs.chunk_text("Dr. A. P. J. Abdul Kalam inspired millions. Next.", max_chars=440)
+        self.assertEqual(len(initials), 1)
+
+        # Repetition loop detection matches Rust eval.rs
+        loops = bs.detect_repetition_loops("hello world today", "hello world today hello world today hello world today")
+        self.assertIn("hello world today", loops)
+
+        # target_lufs validated before making API calls
+        async def _bad_lufs():
+            with self.assertRaises(ValueError):
+                await c.speak("hello", bs.SpeakOptions(target_lufs=float("nan")))
+
+        asyncio.run(_bad_lufs())
+
 
 if __name__ == "__main__":
     unittest.main()

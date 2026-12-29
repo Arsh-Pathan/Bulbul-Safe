@@ -105,7 +105,7 @@ impl ModelSpec {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientConfig {
     pub api_key: String,
     pub base_url: String,
@@ -125,6 +125,26 @@ pub struct ClientConfig {
     pub circuit_window: usize,
     pub circuit_failure_rate: f64,
     pub circuit_cooldown: Duration,
+}
+
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("max_in_flight", &self.max_in_flight)
+            .field("min_in_flight", &self.min_in_flight)
+            .field("max_retries", &self.max_retries)
+            .field("timeout", &self.timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("max_safe_loudness", &self.max_safe_loudness)
+            .field("clamp_loudness", &self.clamp_loudness)
+            .field("aimd_target_rtt_ms", &self.aimd_target_rtt_ms)
+            .field("circuit_window", &self.circuit_window)
+            .field("circuit_failure_rate", &self.circuit_failure_rate)
+            .field("circuit_cooldown", &self.circuit_cooldown)
+            .finish()
+    }
 }
 
 impl ClientConfig {
@@ -540,12 +560,21 @@ impl ResilienceController {
 }
 
 fn jittered_backoff(attempt: usize, base_ms: u64, cap_ms: u64) -> Duration {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static JITTER_SEQ: AtomicU64 = AtomicU64::new(1);
+
     let exp = base_ms.saturating_mul(1u64 << attempt.min(6)).min(cap_ms);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64)
+        .map(|d| d.as_nanos() as u64)
         .unwrap_or(17);
-    let frac = ((nanos.wrapping_mul(1_103_515_245).wrapping_add(12_345)) % 1000) as f64 / 1000.0;
+    let seq = JITTER_SEQ.fetch_add(1, Ordering::Relaxed);
+    // SplitMix64 avalanche avoids Windows 100 ns FILETIME tick collapse.
+    let mut z = nanos ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let frac = ((z >> 16) % 1000) as f64 / 1000.0;
     let ms = ((exp as f64) * (0.25 + 0.75 * frac)).round() as u64;
     Duration::from_millis(ms.max(100))
 }
@@ -908,7 +937,13 @@ impl BulbulSafeClient {
                             }
                             Err(Some(wait))
                         } else if !resp.status().is_success() {
-                            if status >= 500 || status == 429 {
+                            if status == 429 {
+                                self.resilience
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_rate_limit(Duration::from_secs(2));
+                            } else if status >= 500 {
                                 self.resilience
                                     .state
                                     .lock()
@@ -1255,10 +1290,10 @@ impl BulbulSafeClient {
                         }
                         let raw_parsed = &before;
                         let post_parsed = &after;
-                        let total_samples = ((post_parsed.duration_sec * post_parsed.sample_rate as f64)
-                            * post_parsed.num_channels as f64)
-                            .round()
-                            .max(1.0);
+                        let total_samples = crate::wav::parse_wav(&audio)
+                            .map(|p| p.pcm.len() / 2)
+                            .unwrap_or(1)
+                            .max(1) as f64;
                         Some(crate::wav::ClippingReport {
                             sample_rate: post_parsed.sample_rate,
                             num_channels: post_parsed.num_channels,
@@ -1470,6 +1505,22 @@ mod tests {
         assert_eq!(
             parse_retry_after("Fri, 26 Dec 2026 999999999999999999:00:00 GMT"),
             None
+        );
+    }
+
+    #[test]
+    fn redacts_api_key_in_debug_and_produces_varied_jitter() {
+        let cfg = ClientConfig::new("sk_super_secret_value_12345");
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("sk_super_secret_value_12345"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let distinct: std::collections::HashSet<u128> = (0..24)
+            .map(|_| jittered_backoff(2, 500, 8_000).as_millis())
+            .collect();
+        assert!(
+            distinct.len() >= 6,
+            "expected varied jitter on Windows, got {distinct:?}"
         );
     }
 }

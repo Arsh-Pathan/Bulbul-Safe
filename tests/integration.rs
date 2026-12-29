@@ -614,9 +614,12 @@ async fn dictate_and_translate_sticky_fallback_work() {
     assert_eq!(dict.text, "Today we study physics.");
     assert_eq!(dict.corrections.len(), 1);
 
+    // Use two paragraphs whose combined length exceeds the 850-char mayura:v1 chunk cap
+    // so sticky fallback is exercised across separate /translate requests.
+    let long_first = "Hello friend. ".repeat(60);
     let t1 = client
         .translate_with_style(
-            "Hello friend\n\nHello again",
+            &format!("{long_first}\n\nHello again"),
             "en-IN",
             "as-IN",
             TranslateStyle::CodeMixed,

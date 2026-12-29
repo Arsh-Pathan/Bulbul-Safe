@@ -143,6 +143,10 @@ fn normalize_for_alignment(s: &str) -> String {
                 | ':'
                 | '"'
                 | '\''
+                | '\u{2018}'
+                | '\u{2019}'
+                | '\u{201C}'
+                | '\u{201D}'
                 | '('
                 | ')'
                 | '['
@@ -157,8 +161,6 @@ fn normalize_for_alignment(s: &str) -> String {
                 | '–'
         ) {
             out.push(' ');
-        } else if c.is_ascii_uppercase() {
-            out.push(c.to_ascii_lowercase());
         } else if let Some(d) = match c {
             '\u{0966}'..='\u{096F}' => Some((b'0' + (c as u32 - 0x0966) as u8) as char),
             '\u{09E6}'..='\u{09EF}' => Some((b'0' + (c as u32 - 0x09E6) as u8) as char),
@@ -173,7 +175,9 @@ fn normalize_for_alignment(s: &str) -> String {
         } {
             out.push(d);
         } else {
-            out.push(c);
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")

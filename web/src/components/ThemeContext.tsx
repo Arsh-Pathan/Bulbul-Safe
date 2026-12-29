@@ -110,20 +110,34 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (e.key.toLowerCase() === "h") {
-        setHighContrast((v) => !v);
+        setHighContrast((v) => {
+          const next = !v;
+          if (next) setPaperMode(false);
+          return next;
+        });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const togglePaperMode = () => setPaperMode((v) => !v);
-  const toggleHighContrast = () => setHighContrast((v) => !v);
+  const togglePaperMode = () =>
+    setPaperMode((v) => {
+      const next = !v;
+      if (next) setHighContrast(false);
+      return next;
+    });
+  const toggleHighContrast = () =>
+    setHighContrast((v) => {
+      const next = !v;
+      if (next) setPaperMode(false);
+      return next;
+    });
   const adjustScale = (delta: number) =>
     setFontScale((s) => Math.round(Math.max(0.85, Math.min(1.45, s + delta)) * 100) / 100);
 
   const saveApiKey = (next: string) => {
-    const trimmed = next.trim();
+    const trimmed = next.trim().replace(/[^\x21-\x7E]/g, "");
     setApiKey(trimmed);
     try {
       if (trimmed) sessionStorage.setItem(STORAGE_KEY, trimmed);
@@ -163,6 +177,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
       <dialog
         ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
         onCancel={(e) => {
           e.preventDefault();
           setKeyModalOpen(false);

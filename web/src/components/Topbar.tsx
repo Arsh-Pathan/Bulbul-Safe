@@ -69,24 +69,24 @@ export function Topbar() {
 
   return (
     <header
-      className={`sticky top-0 z-50 transition-colors duration-200 ${
+      className={`sticky top-0 z-50 isolate transition-colors duration-200 ${
         scrolled
-          ? "bg-[var(--bg)]/90 backdrop-blur-md border-b border-[var(--border)]"
+          ? "bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--border)]"
           : "bg-transparent border-b border-transparent"
       }`}
     >
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6 flex-wrap sm:flex-nowrap">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6 flex-wrap lg:flex-nowrap">
         <Link href="/" className="flex items-center gap-2 no-underline text-[var(--ink)] shrink-0">
           <BrandMark className="h-6 w-6 text-[var(--ink)] shrink-0" />
           <span className="text-[1.06rem] font-semibold tracking-tight">Bulbul Safe</span>
-          <span className="hidden sm:inline font-mono-code text-[11px] text-[var(--muted)]">
+          <span className="hidden lg:inline font-mono-code text-[11px] text-[var(--muted)]">
             v0.4.1
           </span>
         </Link>
 
         <nav
           aria-label="Primary"
-          className="order-3 sm:order-2 flex w-full sm:w-auto sm:shrink-0 items-center justify-start gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
+          className="order-3 lg:order-2 flex w-full lg:w-auto lg:shrink-0 items-center justify-start gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-1.5 py-1 backdrop-blur-sm overflow-x-auto no-scrollbar"
         >
           {NAV_ITEMS.map((item) => {
             const active = isRouteActive(item.href);
@@ -115,7 +115,7 @@ export function Topbar() {
           })}
         </nav>
 
-        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+        <div className="order-2 lg:order-3 flex items-center gap-2 shrink-0">
           <div ref={menuRef} className="relative">
             <button
               type="button"
@@ -214,7 +214,7 @@ export function Topbar() {
             target="_blank"
             rel="noopener noreferrer"
             aria-label="GitHub repository"
-            className="hidden md:inline-flex btn-secondary-pill items-center justify-center rounded-full p-1.5 text-[var(--ink-secondary)]"
+            className="hidden lg:inline-flex btn-secondary-pill items-center justify-center rounded-full p-1.5 text-[var(--ink-secondary)]"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>

@@ -105,7 +105,7 @@ pub struct RefineResult {
     pub latency_ms: u64,
 }
 
-fn fold_indic_digits(input: &str) -> String {
+pub(crate) fn fold_indic_digits(input: &str) -> String {
     input
         .chars()
         .map(|c| match c {
@@ -153,7 +153,7 @@ fn re_control_tag() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])",
+            r"(?i)</?(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|joy|joyful|cheerful|nervous|scared|afraid|furious|mad|whispering|hushed|yell|scream|screaming|shouting|grief|crying|puzzled|b|i|em|strong|p|br|div|span|script|style|break|prosody|emphasis|say-as|audio|phoneme|voice)(?:\s[^>]*)?>|\[/?(?:LAUGH|CRY|SIGH|COUGH|YAWN|SNEEZE|GASP|SHOUT|WHISPER|CHUCKLE|GIGGLE)\]|(?:&lt;|&#0*60;?|&#x0*3c;?)\s*/?\s*(?:happy|sad|angry|fear|confused|lust|whisper|shout|excited|soft|joy|joyful|cheerful|nervous|scared|afraid|furious|mad|whispering|hushed|yell|scream|screaming|shouting|grief|crying|puzzled|laugh|cry|sigh|cough)\s*(?:&gt;|&#0*62;?|&#x0*3e;?|>)|(?:&lbrack;|&#0*91;?|&#x0*5b;?)\s*/?\s*(?:laugh|cry|sigh|cough|yawn|sneeze|gasp|chuckle|giggle)\s*(?:&rbrack;|&#0*93;?|&#x0*5d;?|])|\(\s*(?:whispering|hushed|shouting|screaming|crying|laugh|laughs|laughing|giggle|giggles|chuckle|chuckles|sigh|sighs|sighing|cough|coughs|coughing|sob|sobs|weep|weeps|cries|cry)\s*\)",
         )
         .unwrap()
     })
@@ -173,7 +173,17 @@ fn extract_number_multiset(text: &str) -> HashMap<String, usize> {
     }
     let mut counts: HashMap<String, usize> = HashMap::new();
     for m in re_number_tokens().find_iter(&folded) {
-        let norm = canonicalize_number(m.as_str());
+        let mut raw = m.as_str();
+        // Treat hyphens between digits (`14-08-2026`, `10-20`) as separators, not negative signs.
+        if let Some(stripped) = raw.strip_prefix('-')
+            && folded[..m.start()]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_digit())
+        {
+            raw = stripped;
+        }
+        let norm = canonicalize_number(raw);
         *counts.entry(norm).or_insert(0) += 1;
     }
     counts
@@ -378,5 +388,30 @@ mod tests {
 
         let indic_ok = "यह अध्याय २०२६ की परीक्षा के लिए बहुत महत्वपूर्ण है और इसमें १२ प्रश्न हैं।";
         assert!(verify_refinement(orig, indic_ok, &RefineOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn allows_hyphenated_date_rewrite_and_blocks_alias_and_paren_tags() {
+        let orig = "Submit form on 14-08-2026 for items 10-20.";
+        let cand = "Submit form on 14/08/2026 for items 10 to 20.";
+        let v = verify_refinement(orig, cand, &RefineOptions::default());
+        assert!(
+            v.is_empty(),
+            "expected hyphenated dates/ranges to pass: {v:?}"
+        );
+
+        let alias_bad = "Submit form on 14-08-2026 <furious>now</furious> for items 10-20.";
+        assert!(
+            verify_refinement(orig, alias_bad, &RefineOptions::default())
+                .iter()
+                .any(|x| x.rule_id == "injected_control_tag")
+        );
+
+        let paren_bad = "Submit form on 14-08-2026 (whispering) for items 10-20.";
+        assert!(
+            verify_refinement(orig, paren_bad, &RefineOptions::default())
+                .iter()
+                .any(|x| x.rule_id == "injected_control_tag")
+        );
     }
 }

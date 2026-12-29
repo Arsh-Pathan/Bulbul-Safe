@@ -4,6 +4,8 @@ Field notes recorded against `https://api.sarvam.ai/text-to-speech` and `/text-t
 
 Full probe JSON with unmodified `request_id` values is stored in [`audit-evidence.json`](./audit-evidence.json) (`timestamp_unix: 1798207603`). Re-run at any time with:
 
+> **Snapshot Provenance:** `audit-evidence.json` is preserved verbatim from the `2026-12-25` pre-GA live capture (keeping every original `request_id` intact). Running `bulbul-safe audit` on `v0.4.1` extends Probe 4 to a 4-point loudness sweep (`1.0, 1.5, 2.0, 2.5` with BS.1770-4 LUFS and 4x true-peak `dBTP`), adds `wer` fields on Probes 2–3, and records `whisper_spectral_hf` (`>2.5 kHz` ratio) on Probe 10.
+
 ```bash
 cargo run --bin bulbul-safe -- audit --out audit-evidence.json
 ```
